@@ -4,6 +4,8 @@ export type Handedness = 'right' | 'left';
 
 export type PlaybackSpeed = 0.25 | 0.5 | 1;
 
+export type RacketOrientation = 'Open' | 'Flat' | 'Closed';
+
 export interface NormalizedLandmark {
   x: number;
   y: number;
@@ -33,18 +35,21 @@ export interface BiomechanicsMetrics {
   shoulderTilt: number | null;
   /** Signed shoulder tilt: positive = right shoulder lower, negative = left shoulder lower */
   shoulderTiltSigned: number | null;
+  /** Automatic racket-hand face orientation estimated from wrist, index, and pinky landmarks */
+  racketOrientation: RacketOrientation | null;
+  /** Signed racket-hand tilt angle in degrees (positive = open loft, negative = closed) */
+  racketOrientationDeg: number | null;
+  /** Estimated horizontal reach of racket wrist in front of lead shoulder (cm, body-normalized) */
+  contactPointCm: number | null;
 }
 
-export interface ComparisonDelta {
-  kneeDelta: number | null;
-  elbowDelta: number | null;
-  shoulderTiltDelta: number | null;
-  kneeSummary: string;
-  elbowSummary: string;
-  shoulderSummary: string;
-  kneeStatus: 'neutral' | 'aligned' | 'notice' | 'alert';
-  elbowStatus: 'neutral' | 'aligned' | 'notice' | 'alert';
-  shoulderStatus: 'neutral' | 'aligned' | 'notice' | 'alert';
+export type CueTone = 'neutral' | 'good' | 'adjust';
+
+export interface CoachingCue {
+  id: 'stance' | 'prep' | 'contact';
+  category: string;
+  headline: string;
+  tone: CueTone;
 }
 
 export interface ABLoopState {

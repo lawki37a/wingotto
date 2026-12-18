@@ -1,12 +1,13 @@
 import type {
   BiomechanicsMetrics,
-  ComparisonDelta,
+  CoachingCue,
   Handedness,
   NormalizedLandmark,
+  RacketOrientation,
   RoiBox,
 } from '../types/padel';
 
-// MediaPipe Pose 33-landmark indices
+// MediaPipe Pose 33-landmark indices (including hand landmarks for automatic orientation)
 export const POSE_LANDMARK = {
   NOSE: 0,
   LEFT_SHOULDER: 11,
@@ -15,6 +16,12 @@ export const POSE_LANDMARK = {
   RIGHT_ELBOW: 14,
   LEFT_WRIST: 15,
   RIGHT_WRIST: 16,
+  LEFT_PINKY: 17,
+  RIGHT_PINKY: 18,
+  LEFT_INDEX: 19,
+  RIGHT_INDEX: 20,
+  LEFT_THUMB: 21,
+  RIGHT_THUMB: 22,
   LEFT_HIP: 23,
   RIGHT_HIP: 24,
   LEFT_KNEE: 25,
@@ -24,6 +31,8 @@ export const POSE_LANDMARK = {
 } as const;
 
 export const MIN_VISIBILITY = 0.35;
+export const MIN_HAND_VISIBILITY = 0.25;
+const AVG_SHOULDER_WIDTH_CM = 42;
 
 export const EMPTY_METRICS: BiomechanicsMetrics = {
   kneeBend: null,
@@ -32,12 +41,18 @@ export const EMPTY_METRICS: BiomechanicsMetrics = {
   racketElbowAngle: null,
   shoulderTilt: null,
   shoulderTiltSigned: null,
+  racketOrientation: null,
+  racketOrientationDeg: null,
+  contactPointCm: null,
 };
 
-function isLandmarkVisible(lm: NormalizedLandmark | undefined): lm is NormalizedLandmark {
+function isLandmarkVisible(
+  lm: NormalizedLandmark | undefined,
+  minVis = MIN_VISIBILITY
+): lm is NormalizedLandmark {
   if (!lm) return false;
   if (!Number.isFinite(lm.x) || !Number.isFinite(lm.y)) return false;
-  if (typeof lm.visibility === 'number' && lm.visibility < MIN_VISIBILITY) return false;
+  if (typeof lm.visibility === 'number' && lm.visibility < minVis) return false;
   return true;
 }
 
@@ -82,7 +97,7 @@ export function calculateShoulderTilt(
   }
 
   const dx = Math.abs(rightShoulder.x - leftShoulder.x);
-  const dy = rightShoulder.y - leftShoulder.y; // y grows downward in image coordinates
+  const dy = rightShoulder.y - leftShoulder.y;
 
   if (dx < 1e-5 && Math.abs(dy) < 1e-5) {
     return { absDeg: null, signedDeg: null };
@@ -96,7 +111,118 @@ export function calculateShoulderTilt(
 }
 
 /**
- * Extracts padel biomechanical angles from a MediaPipe 33-landmark pose array.
+ * Automatically estimates racket-hand orientation (Open / Flat / Closed) from MediaPipe
+ * wrist, index, and pinky landmarks without any manual line drawing.
+ *
+ * Uses the loft of the hand plane:
+ * - Positive tilt (index edge & fingertips angled upward above wrist/pinky) -> 'Open'
+ * - Neutral tilt (-10° to +10°) -> 'Flat'
+ * - Negative tilt (index/blade rolled downward below wrist/pinky) -> 'Closed'
+ */
+export function calculateRacketOrientation(
+  wrist: NormalizedLandmark | undefined,
+  index: NormalizedLandmark | undefined,
+  pinky: NormalizedLandmark | undefined,
+  handedness: Handedness
+): { orientation: RacketOrientation | null; tiltDeg: number | null } {
+  if (
+    !isLandmarkVisible(wrist, MIN_HAND_VISIBILITY) ||
+    !isLandmarkVisible(index, MIN_HAND_VISIBILITY) ||
+    !isLandmarkVisible(pinky, MIN_HAND_VISIBILITY)
+  ) {
+    return { orientation: null, tiltDeg: null };
+  }
+
+  // Hand centerline from wrist to midpoint of index & pinky
+  const midX = (index.x + pinky.x) / 2;
+  const midY = (index.y + pinky.y) / 2;
+  const handDx = midX - wrist.x;
+  const handDy = wrist.y - midY; // positive when hand/racket head rises upward
+  const handLen = Math.hypot(handDx, handDy);
+  if (handLen < 1e-5) {
+    return { orientation: null, tiltDeg: null };
+  }
+
+  // Cross-blade edge from pinky to index (vertical loft component)
+  const edgeDx = handedness === 'right' ? index.x - pinky.x : pinky.x - index.x;
+  const edgeDy = pinky.y - index.y; // positive when index edge sits higher than pinky (open face)
+  const edgeLen = Math.hypot(edgeDx, edgeDy);
+
+  // Combine forearm-to-hand elevation pitch with index-over-pinky blade loft
+  const pitchDeg = (Math.atan2(handDy, Math.max(Math.abs(handDx), 1e-4)) * 180) / Math.PI;
+  const edgeLoftDeg =
+    edgeLen > 1e-5
+      ? (Math.atan2(edgeDy, Math.max(Math.abs(edgeDx), edgeLen * 0.45)) * 180) / Math.PI
+      : 0;
+
+  const tiltDeg = Math.round(pitchDeg * 0.45 + edgeLoftDeg * 0.55);
+
+  let orientation: RacketOrientation = 'Flat';
+  if (tiltDeg >= 11) {
+    orientation = 'Open';
+  } else if (tiltDeg <= -11) {
+    orientation = 'Closed';
+  }
+
+  return { orientation, tiltDeg };
+}
+
+/**
+ * Estimates how far the racket wrist sits in front of the lead shoulder,
+ * normalized by body scale (shoulder width / torso height) and expressed in centimeters.
+ * Positive values mean the wrist is cleanly out in front; low/negative values mean late/jammed.
+ */
+export function calculateContactPointCm(
+  landmarks: NormalizedLandmark[],
+  handedness: Handedness
+): number | null {
+  const ls = landmarks[POSE_LANDMARK.LEFT_SHOULDER];
+  const rs = landmarks[POSE_LANDMARK.RIGHT_SHOULDER];
+  const lh = landmarks[POSE_LANDMARK.LEFT_HIP];
+  const rh = landmarks[POSE_LANDMARK.RIGHT_HIP];
+
+  const leadShoulder = handedness === 'right' ? ls : rs;
+  const racketWrist =
+    handedness === 'right'
+      ? landmarks[POSE_LANDMARK.RIGHT_WRIST]
+      : landmarks[POSE_LANDMARK.LEFT_WRIST];
+
+  if (!isLandmarkVisible(ls) || !isLandmarkVisible(rs) || !isLandmarkVisible(racketWrist)) {
+    return null;
+  }
+
+  const shoulderWidth = Math.hypot(rs.x - ls.x, rs.y - ls.y);
+  let torsoHeight = 0;
+  if (isLandmarkVisible(lh) && isLandmarkVisible(rh)) {
+    const midShoulderY = (ls.y + rs.y) / 2;
+    const midHipY = (lh.y + rh.y) / 2;
+    torsoHeight = Math.abs(midHipY - midShoulderY);
+  }
+
+  // Body scale floor prevents side-angle foreshortening from inflating cm values
+  const bodyScale = Math.max(shoulderWidth, torsoHeight * 0.72, 0.05);
+
+  // Horizontal forward extension from lead shoulder toward the hitting side
+  const signedHorizontal =
+    handedness === 'right'
+      ? racketWrist.x - leadShoulder.x
+      : leadShoulder.x - racketWrist.x;
+
+  // Optional 3D depth boost when MediaPipe z is populated (negative z = closer toward net/front)
+  const hasDepth =
+    typeof racketWrist.z === 'number' &&
+    typeof leadShoulder.z === 'number' &&
+    Number.isFinite(racketWrist.z) &&
+    Number.isFinite(leadShoulder.z);
+  const depthLead = hasDepth ? Math.max(-0.35, Math.min(0.45, (leadShoulder.z! - racketWrist.z!) * 0.45)) : 0;
+
+  // Subtract 1.0 shoulder-width baseline so 0 cm = aligned with hitting shoulder, +cm = out in front
+  const normalizedForward = signedHorizontal / bodyScale - 1.0 + depthLead;
+  return Math.round(normalizedForward * AVG_SHOULDER_WIDTH_CM);
+}
+
+/**
+ * Extracts padel biomechanical metrics from a MediaPipe 33-landmark pose array.
  */
 export function extractBiomechanics(
   landmarks: NormalizedLandmark[] | null | undefined,
@@ -143,6 +269,23 @@ export function extractBiomechanics(
     landmarks[POSE_LANDMARK.RIGHT_SHOULDER]
   );
 
+  const hand =
+    handedness === 'right'
+      ? calculateRacketOrientation(
+          landmarks[POSE_LANDMARK.RIGHT_WRIST],
+          landmarks[POSE_LANDMARK.RIGHT_INDEX],
+          landmarks[POSE_LANDMARK.RIGHT_PINKY],
+          'right'
+        )
+      : calculateRacketOrientation(
+          landmarks[POSE_LANDMARK.LEFT_WRIST],
+          landmarks[POSE_LANDMARK.LEFT_INDEX],
+          landmarks[POSE_LANDMARK.LEFT_PINKY],
+          'left'
+        );
+
+  const contactPointCm = calculateContactPointCm(landmarks, handedness);
+
   return {
     kneeBend,
     leftKneeBend,
@@ -150,86 +293,136 @@ export function extractBiomechanics(
     racketElbowAngle,
     shoulderTilt: tilt.absDeg,
     shoulderTiltSigned: tilt.signedDeg,
+    racketOrientation: hand.orientation,
+    racketOrientationDeg: hand.tiltDeg,
+    contactPointCm,
   };
-}
-
-function classifyDelta(
-  absDelta: number | null,
-  alignedLimit: number,
-  noticeLimit: number
-): 'neutral' | 'aligned' | 'notice' | 'alert' {
-  if (absDelta === null) return 'neutral';
-  if (absDelta <= alignedLimit) return 'aligned';
-  if (absDelta <= noticeLimit) return 'notice';
-  return 'alert';
 }
 
 /**
- * Computes human-readable biomechanical comparison deltas between My Video and Pro Reference.
+ * Translates biomechanical differences between My Video and Pro Reference (Chingotto)
+ * into 3 simple, plain-language coaching cues with zero raw delta jargon.
  */
-export function computeComparisonDeltas(
+export function generateCoachingCues(
   my: BiomechanicsMetrics,
   pro: BiomechanicsMetrics
-): ComparisonDelta {
-  const kneeDelta =
-    my.kneeBend !== null && pro.kneeBend !== null ? my.kneeBend - pro.kneeBend : null;
-  const elbowDelta =
-    my.racketElbowAngle !== null && pro.racketElbowAngle !== null
-      ? my.racketElbowAngle - pro.racketElbowAngle
-      : null;
-  const shoulderTiltDelta =
-    my.shoulderTilt !== null && pro.shoulderTilt !== null
-      ? my.shoulderTilt - pro.shoulderTilt
-      : null;
-
-  let kneeSummary = 'Knee: Awaiting both poses';
-  if (kneeDelta !== null) {
-    if (Math.abs(kneeDelta) <= 3) {
-      kneeSummary = `Knee: Matched with Pro (${kneeDelta >= 0 ? '+' : ''}${kneeDelta}°)`;
-    } else if (kneeDelta > 0) {
-      kneeSummary = `Knee: +${kneeDelta}° higher than Pro`;
-    } else {
-      kneeSummary = `Knee: ${kneeDelta}° deeper than Pro`;
-    }
-  }
-
-  let elbowSummary = 'Elbow: Awaiting both poses';
-  if (elbowDelta !== null) {
-    if (Math.abs(elbowDelta) <= 4) {
-      elbowSummary = `Elbow: Matched with Pro (${elbowDelta >= 0 ? '+' : ''}${elbowDelta}°)`;
-    } else if (elbowDelta > 0) {
-      elbowSummary = `Elbow: +${elbowDelta}° wider than Pro`;
-    } else {
-      elbowSummary = `Elbow: ${elbowDelta}° tighter than Pro`;
-    }
-  }
-
-  let shoulderSummary = 'Shoulder Tilt: Awaiting both poses';
-  if (shoulderTiltDelta !== null) {
-    if (Math.abs(shoulderTiltDelta) <= 2) {
-      shoulderSummary = `Shoulder Tilt: Level with Pro (${shoulderTiltDelta >= 0 ? '+' : ''}${shoulderTiltDelta}°)`;
-    } else if (shoulderTiltDelta > 0) {
-      shoulderSummary = `Shoulder Tilt: +${shoulderTiltDelta}° steeper than Pro`;
-    } else {
-      shoulderSummary = `Shoulder Tilt: ${shoulderTiltDelta}° flatter than Pro`;
-    }
-  }
-
-  return {
-    kneeDelta,
-    elbowDelta,
-    shoulderTiltDelta,
-    kneeSummary,
-    elbowSummary,
-    shoulderSummary,
-    kneeStatus: classifyDelta(kneeDelta !== null ? Math.abs(kneeDelta) : null, 5, 12),
-    elbowStatus: classifyDelta(elbowDelta !== null ? Math.abs(elbowDelta) : null, 6, 15),
-    shoulderStatus: classifyDelta(
-      shoulderTiltDelta !== null ? Math.abs(shoulderTiltDelta) : null,
-      3,
-      8
-    ),
+): CoachingCue[] {
+  // 1. Stance Cue (knee depth & torso balance)
+  let stanceCue: CoachingCue = {
+    id: 'stance',
+    category: 'Stance',
+    headline: 'Stance: Load both videos to compare stance depth',
+    tone: 'neutral',
   };
+
+  if (my.kneeBend !== null && pro.kneeBend !== null) {
+    const kneeDiff = my.kneeBend - pro.kneeBend;
+    const tiltDiff =
+      my.shoulderTilt !== null && pro.shoulderTilt !== null
+        ? my.shoulderTilt - pro.shoulderTilt
+        : 0;
+
+    if (kneeDiff > 9) {
+      stanceCue = {
+        id: 'stance',
+        category: 'Stance',
+        headline: 'Stance: Too upright — sink lower into your knees',
+        tone: 'adjust',
+      };
+    } else if (tiltDiff > 6 && (my.shoulderTilt ?? 0) > 9) {
+      stanceCue = {
+        id: 'stance',
+        category: 'Stance',
+        headline: 'Stance: Leaning sideways — keep shoulders level',
+        tone: 'adjust',
+      };
+    } else {
+      stanceCue = {
+        id: 'stance',
+        category: 'Stance',
+        headline: 'Stance: Good depth',
+        tone: 'good',
+      };
+    }
+  }
+
+  // 2. Prep Cue (racket-arm compactness)
+  let prepCue: CoachingCue = {
+    id: 'prep',
+    category: 'Prep',
+    headline: 'Prep: Load both videos to check backswing compactness',
+    tone: 'neutral',
+  };
+
+  if (my.racketElbowAngle !== null && pro.racketElbowAngle !== null) {
+    const elbowDiff = my.racketElbowAngle - pro.racketElbowAngle;
+    if (elbowDiff > 12) {
+      prepCue = {
+        id: 'prep',
+        category: 'Prep',
+        headline: 'Prep: Swing too big — keep elbow tighter',
+        tone: 'adjust',
+      };
+    } else if (elbowDiff < -16) {
+      prepCue = {
+        id: 'prep',
+        category: 'Prep',
+        headline: 'Prep: Arm too cramped — create space from body',
+        tone: 'adjust',
+      };
+    } else {
+      prepCue = {
+        id: 'prep',
+        category: 'Prep',
+        headline: 'Prep: Compact and controlled',
+        tone: 'good',
+      };
+    }
+  }
+
+  // 3. Contact Cue (wrist forward contact point + automatic racket-hand orientation)
+  let contactCue: CoachingCue = {
+    id: 'contact',
+    category: 'Contact',
+    headline: 'Contact: Load both videos to check contact point',
+    tone: 'neutral',
+  };
+
+  if (my.contactPointCm !== null && pro.contactPointCm !== null) {
+    const reachDiff = my.contactPointCm - pro.contactPointCm;
+    if (reachDiff < -7 || my.contactPointCm < 12) {
+      contactCue = {
+        id: 'contact',
+        category: 'Contact',
+        headline: 'Contact: Hitting too late — meet the ball further in front',
+        tone: 'adjust',
+      };
+    } else if (my.racketOrientation === 'Closed' && pro.racketOrientation === 'Open') {
+      contactCue = {
+        id: 'contact',
+        category: 'Contact',
+        headline: 'Contact: Face too closed — open racket hand like Chingotto',
+        tone: 'adjust',
+      };
+    } else if (my.racketOrientation === 'Open' && pro.racketOrientation === 'Closed') {
+      contactCue = {
+        id: 'contact',
+        category: 'Contact',
+        headline: 'Contact: Face too open — flatten racket angle through impact',
+        tone: 'adjust',
+      };
+    } else {
+      const faceNote = my.racketOrientation ? ` (${my.racketOrientation.toLowerCase()} face)` : '';
+      contactCue = {
+        id: 'contact',
+        category: 'Contact',
+        headline: `Contact: Clean contact out in front${faceNote}`,
+        tone: 'good',
+      };
+    }
+  }
+
+  return [stanceCue, prepCue, contactCue];
 }
 
 /**

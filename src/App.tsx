@@ -10,9 +10,10 @@ import type {
   RoiBox,
 } from './types/padel';
 import {
-  computeComparisonDeltas,
   extractBiomechanics,
+  generateCoachingCues,
 } from './utils/biomechanics';
+import { detectPeakContactInVideo } from './utils/contactDetector';
 import { generateDemoVideoBlobUrl, getDemoPoseForTime } from './utils/demoClips';
 import { poseEngine } from './utils/poseEngine';
 import { exportComparisonSnapshot } from './utils/snapshotExporter';
@@ -71,6 +72,7 @@ export default function App() {
 
   const [poseStatus, setPoseStatus] = useState<PoseEngineStatus>('idle');
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [snapshotStatus, setSnapshotStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [showShortcuts, setShowShortcuts] = useState(false);
 
@@ -444,7 +446,7 @@ export default function App() {
     [runPoseForSlot]
   );
 
-  // Compute live biomechanical metrics & comparison deltas
+  // Compute live biomechanical metrics & 3 plain-language coaching cues
   const myMetrics = useMemo(
     () => extractBiomechanics(mySlot.landmarks, handedness),
     [mySlot.landmarks, handedness]
@@ -453,10 +455,52 @@ export default function App() {
     () => extractBiomechanics(proSlot.landmarks, handedness),
     [proSlot.landmarks, handedness]
   );
-  const deltas = useMemo(
-    () => computeComparisonDeltas(myMetrics, proMetrics),
+  const coachingCues = useMemo(
+    () => generateCoachingCues(myMetrics, proMetrics),
     [myMetrics, proMetrics]
   );
+
+  const handleAutoSyncContact = useCallback(async () => {
+    if (isAutoSyncing) return;
+    pauseAll();
+    setShowSkeleton(true);
+    setIsAutoSyncing(true);
+
+    try {
+      const hasMy = !!mySlotRef.current.videoUrl;
+      const hasPro = !!proSlotRef.current.videoUrl;
+
+      const myPeak = hasMy
+        ? await detectPeakContactInVideo({
+            video: myVideoRef.current,
+            slot: 'my',
+            isDemo: mySlotRef.current.isDemo,
+            duration: mySlotRef.current.duration,
+            currentTime: myVideoRef.current?.currentTime ?? mySlotRef.current.currentTime,
+            roi: mySlotRef.current.roi,
+            handedness,
+            abLoop: abLoopRef.current,
+          })
+        : null;
+
+      const proPeak = hasPro
+        ? await detectPeakContactInVideo({
+            video: proVideoRef.current,
+            slot: 'pro',
+            isDemo: proSlotRef.current.isDemo,
+            duration: proSlotRef.current.duration,
+            currentTime: proVideoRef.current?.currentTime ?? proSlotRef.current.currentTime,
+            roi: proSlotRef.current.roi,
+            handedness,
+          })
+        : null;
+
+      if (myPeak !== null) seekSlot('my', myPeak);
+      if (proPeak !== null) seekSlot('pro', proPeak);
+    } finally {
+      setIsAutoSyncing(false);
+    }
+  }, [isAutoSyncing, pauseAll, handedness, seekSlot]);
 
   const handleSaveSnapshot = useCallback(async () => {
     if (snapshotStatus === 'saving') return;
@@ -476,7 +520,7 @@ export default function App() {
       proMetrics,
       myRoi: mySlotRef.current.roi,
       proRoi: proSlotRef.current.roi,
-      deltas,
+      cues: coachingCues,
       handedness,
       speed,
       showSkeleton,
@@ -485,7 +529,7 @@ export default function App() {
     if (ok) {
       setTimeout(() => setSnapshotStatus('idle'), 2200);
     }
-  }, [snapshotStatus, myMetrics, proMetrics, deltas, handedness, speed, showSkeleton]);
+  }, [snapshotStatus, myMetrics, proMetrics, coachingCues, handedness, speed, showSkeleton]);
 
   // Laptop keyboard shortcuts
   useEffect(() => {
@@ -536,6 +580,9 @@ export default function App() {
       } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setShowSkeleton((v) => !v);
+      } else if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        void handleAutoSyncContact();
       }
     };
 
@@ -549,6 +596,7 @@ export default function App() {
     handleStepSlotFrames,
     handleSetPointA,
     handleSetPointB,
+    handleAutoSyncContact,
   ]);
 
   const hasAnyVideo = !!mySlot.videoUrl || !!proSlot.videoUrl;
@@ -739,19 +787,21 @@ export default function App() {
           />
         </div>
 
-        {/* Compact Comparison Delta Bar */}
-        <ComparisonDeltaBar deltas={deltas} />
+        {/* 3 Automatic Plain-Language Coaching Cues */}
+        <ComparisonDeltaBar cues={coachingCues} />
 
         {/* Master Sync & Playback Toolbar */}
         <MasterTransportBar
           hasAnyVideo={hasAnyVideo}
           isPlaying={isPlaying}
+          isAutoSyncing={isAutoSyncing}
           speed={speed}
           handedness={handedness}
           showSkeleton={showSkeleton}
           abLoop={abLoop}
           onTogglePlay={handleTogglePlay}
           onSyncedStep={handleSyncedStep}
+          onAutoSyncContact={handleAutoSyncContact}
           onChangeSpeed={setSpeed}
           onChangeHandedness={setHandedness}
           onToggleSkeleton={() => setShowSkeleton((v) => !v)}

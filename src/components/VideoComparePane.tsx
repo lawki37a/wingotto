@@ -523,9 +523,9 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
         </div>
       </div>
 
-      {/* Live Biomechanical Readouts Strip */}
-      <div className="grid grid-cols-3 divide-x divide-[#1F2937] border-t border-[#1F2937] bg-[#0E1420]">
-        <div className="px-3.5 py-2.5">
+      {/* Live Automatic Biomechanical Readouts Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-[#1F2937] bg-[#0E1420]">
+        <div className="px-3.5 py-2.5 border-b sm:border-b-0 border-r border-[#1F2937]">
           <div className="text-[11px] font-medium text-[#94A3B8] truncate">Knee Bend</div>
           <div
             data-testid={`metric-knee-${slot}`}
@@ -534,7 +534,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             {metrics.kneeBend !== null ? `${metrics.kneeBend}°` : '--'}
           </div>
         </div>
-        <div className="px-3.5 py-2.5">
+        <div className="px-3.5 py-2.5 border-b sm:border-b-0 sm:border-r border-[#1F2937]">
           <div className="text-[11px] font-medium text-[#94A3B8] truncate">
             {handedness === 'right' ? 'Racket Elbow (R)' : 'Racket Elbow (L)'}
           </div>
@@ -545,13 +545,24 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             {metrics.racketElbowAngle !== null ? `${metrics.racketElbowAngle}°` : '--'}
           </div>
         </div>
-        <div className="px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Shoulder Tilt</div>
+        <div className="px-3.5 py-2.5 border-r border-[#1F2937]">
+          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Racket Face</div>
           <div
-            data-testid={`metric-shoulder-${slot}`}
+            data-testid={`metric-face-${slot}`}
+            className="mt-0.5 font-mono text-base sm:text-lg font-semibold text-[#F3F5F8]"
+          >
+            {metrics.racketOrientation ?? '--'}
+          </div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Contact Point</div>
+          <div
+            data-testid={`metric-contact-${slot}`}
             className="mt-0.5 font-mono tabular-nums text-base sm:text-lg font-semibold text-[#F3F5F8]"
           >
-            {metrics.shoulderTilt !== null ? `${metrics.shoulderTilt}°` : '--'}
+            {metrics.contactPointCm !== null
+              ? `${metrics.contactPointCm >= 0 ? '+' : ''}${metrics.contactPointCm} cm`
+              : '--'}
           </div>
         </div>
       </div>

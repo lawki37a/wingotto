@@ -258,7 +258,50 @@ export function drawPoseOverlay({
     ctx.fill();
   }
 
-  // On-skeleton compact degree callouts for Knee & Racket Elbow
+  // Automatic Racket-Hand Orientation Plane (wrist -> index/pinky) & Contact Point guide
+  const racketIndexIdx =
+    handedness === 'right' ? POSE_LANDMARK.RIGHT_INDEX : POSE_LANDMARK.LEFT_INDEX;
+  const racketPinkyIdx =
+    handedness === 'right' ? POSE_LANDMARK.RIGHT_PINKY : POSE_LANDMARK.LEFT_PINKY;
+  const leadShoulderIdx =
+    handedness === 'right' ? POSE_LANDMARK.LEFT_SHOULDER : POSE_LANDMARK.RIGHT_SHOULDER;
+
+  const rWristLm = landmarks[racketWristIdx];
+  const rIndexLm = landmarks[racketIndexIdx];
+  const rPinkyLm = landmarks[racketPinkyIdx];
+  const leadShoulderLm = landmarks[leadShoulderIdx];
+
+  if (isVisible(rWristLm) && isVisible(leadShoulderLm)) {
+    const wp = toCanvas(rWristLm);
+    const sp = toCanvas(leadShoulderLm);
+    // Subtle horizontal contact-point reach guide from lead shoulder to racket wrist
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
+    ctx.lineWidth = 1.25 * s;
+    ctx.setLineDash([3 * s, 3 * s]);
+    ctx.beginPath();
+    ctx.moveTo(sp.x, wp.y);
+    ctx.lineTo(wp.x, wp.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (isVisible(rWristLm) && isVisible(rIndexLm) && isVisible(rPinkyLm)) {
+    const wp = toCanvas(rWristLm);
+    const ip = toCanvas(rIndexLm);
+    const pp = toCanvas(rPinkyLm);
+    ctx.fillStyle = `${accentColor}40`;
+    ctx.strokeStyle = '#F8FAFC';
+    ctx.lineWidth = 2 * s;
+    ctx.beginPath();
+    ctx.moveTo(wp.x, wp.y);
+    ctx.lineTo(ip.x, ip.y);
+    ctx.lineTo(pp.x, pp.y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // On-skeleton compact callouts for Racket Face/Contact & Knee
   const drawAngleTag = (x: number, y: number, text: string, color: string) => {
     ctx.font = `600 ${Math.round(11 * s)}px "JetBrains Mono", monospace`;
     const padX = 5 * s;
@@ -277,11 +320,16 @@ export function drawPoseOverlay({
     ctx.fillText(text, bx + padX, by + 13 * s);
   };
 
-  if (metrics.racketElbowAngle !== null) {
-    const elbowLm = landmarks[racketElbowIdx];
-    if (isVisible(elbowLm)) {
-      const p = toCanvas(elbowLm);
-      drawAngleTag(p.x, p.y, `E ${metrics.racketElbowAngle}°`, '#F8FAFC');
+  if (isVisible(rWristLm) && (metrics.racketOrientation || metrics.contactPointCm !== null)) {
+    const p = toCanvas(rWristLm);
+    const facePart = metrics.racketOrientation ?? '';
+    const cmPart =
+      metrics.contactPointCm !== null
+        ? `${metrics.contactPointCm >= 0 ? '+' : ''}${metrics.contactPointCm}cm`
+        : '';
+    const label = [facePart, cmPart].filter(Boolean).join(' · ');
+    if (label) {
+      drawAngleTag(p.x, p.y - 12 * s, label, '#F8FAFC');
     }
   }
 
@@ -297,7 +345,7 @@ export function drawPoseOverlay({
     const targetKnee = isVisible(kneeLm) ? kneeLm : isVisible(fallbackKnee) ? fallbackKnee : null;
     if (targetKnee) {
       const p = toCanvas(targetKnee);
-      drawAngleTag(p.x, p.y, `K ${metrics.kneeBend}°`, accentColor);
+      drawAngleTag(p.x, p.y, `Knee ${metrics.kneeBend}°`, accentColor);
     }
   }
 

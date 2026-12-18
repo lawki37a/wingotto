@@ -11,16 +11,19 @@ export function getDemoPoseForTime(
   timeSec: number,
   roi: RoiBox | null
 ): NormalizedLandmark[] | null {
-  const duration = 4.0;
+  const duration = 3.0;
   const phase = ((timeSec % duration) + duration) % duration;
-  // Normalized cycle [0..1]: split-step (0.15) -> volley prep (0.45) -> contact (0.65) -> recover (0.95)
   const t = phase / duration;
-  const wave = Math.sin(t * Math.PI * 2);
-  const strike = Math.exp(-Math.pow((t - 0.55) / 0.14, 2));
-
   const isPro = slot === 'pro';
+
+  // Offset peak impact timing: Pro (Chingotto) peaks around 1.45s (t=0.48), My Video peaks around 2.15s (t=0.72)
+  // so tapping "Auto-Sync Contact" visibly aligns both swings to their exact peak contact frames!
+  const peakT = isPro ? 0.48 : 0.72;
+  const wave = Math.sin(t * Math.PI * 2);
+  const strike = Math.exp(-Math.pow((t - peakT) / 0.13, 2));
+
   // Foreground player center on the synthetic court
-  const cx = (isPro ? 0.52 : 0.48) + wave * (isPro ? 0.045 : 0.06);
+  const cx = (isPro ? 0.5 : 0.46) + wave * (isPro ? 0.035 : 0.045);
   const cy = (isPro ? 0.56 : 0.54) + strike * (isPro ? 0.045 : 0.02);
 
   // If user drew an ROI box that excludes the foreground player center, return null (just like real crop!)
@@ -32,10 +35,10 @@ export function getDemoPoseForTime(
     }
   }
 
-  // Pro (Chingotto) holds a deeper knee stance (~132-138 deg), compact elbow (~98-104 deg), flatter shoulders (~3-5 deg)
-  // Amateur ("My Video") stands taller (~146-152 deg), wider elbow (~114-122 deg), slightly more shoulder tilt (~8-11 deg)
-  const stanceDrop = isPro ? 0.068 + strike * 0.025 : 0.036 + strike * 0.014;
-  const shoulderTiltOffset = isPro ? 0.006 + strike * 0.004 : 0.015 + strike * 0.008;
+  // Pro (Chingotto): deep stance (~135°), compact elbow (~100°), open racket face, contact well out in front (+34 cm)
+  // My Video: taller stance (~152°), wider elbow (~126°), flatter/late contact (+10 cm)
+  const stanceDrop = isPro ? 0.068 + strike * 0.028 : 0.032 + strike * 0.012;
+  const shoulderTiltOffset = isPro ? 0.006 + strike * 0.004 : 0.014 + strike * 0.007;
 
   const landmarks: NormalizedLandmark[] = Array.from({ length: 33 }, () => ({
     x: cx,
@@ -62,22 +65,59 @@ export function getDemoPoseForTime(
   };
 
   // Right arm (racket arm for right-handed)
-  const rElbowX = cx + shoulderW + (isPro ? 0.044 : 0.056) + strike * 0.02;
-  const rElbowY = shoulderY + (isPro ? 0.098 : 0.095) - strike * 0.015;
-  const rWristX = rElbowX + (isPro ? 0.088 : 0.095) + strike * 0.028;
-  const rWristY = rElbowY + (isPro ? -0.025 : 0.018) - strike * 0.02;
+  const rElbowX = cx + shoulderW + (isPro ? 0.042 : 0.058) + strike * (isPro ? 0.035 : 0.018);
+  const rElbowY = shoulderY + (isPro ? 0.095 : 0.088) - strike * 0.018;
+  const rWristX = rElbowX + (isPro ? 0.078 : 0.046) + strike * (isPro ? 0.062 : 0.032);
+  const rWristY = rElbowY + (isPro ? -0.022 : 0.036) - strike * 0.024;
 
   landmarks[POSE_LANDMARK.RIGHT_ELBOW] = { x: rElbowX, y: rElbowY, visibility: 0.96 };
-  landmarks[POSE_LANDMARK.RIGHT_WRIST] = { x: rWristX, y: rWristY, visibility: 0.95 };
+  landmarks[POSE_LANDMARK.RIGHT_WRIST] = { x: rWristX, y: rWristY, visibility: 0.96 };
 
-  // Left arm (balance arm — or racket arm if left-handed toggled)
-  const lElbowX = cx - shoulderW - (isPro ? 0.048 : 0.058);
+  // Right hand landmarks (index & pinky) for automatic Open / Flat / Closed racket-face estimation
+  if (isPro) {
+    // Open sliced volley face (index angled cleanly upward over pinky)
+    landmarks[POSE_LANDMARK.RIGHT_INDEX] = {
+      x: rWristX + 0.026,
+      y: rWristY - 0.028 - strike * 0.008,
+      visibility: 0.94,
+    };
+    landmarks[POSE_LANDMARK.RIGHT_PINKY] = {
+      x: rWristX + 0.022,
+      y: rWristY - 0.004,
+      visibility: 0.93,
+    };
+  } else {
+    // Slightly flat-to-closed late contact
+    landmarks[POSE_LANDMARK.RIGHT_INDEX] = {
+      x: rWristX + 0.025,
+      y: rWristY + 0.006 - strike * 0.004,
+      visibility: 0.94,
+    };
+    landmarks[POSE_LANDMARK.RIGHT_PINKY] = {
+      x: rWristX + 0.022,
+      y: rWristY + 0.002,
+      visibility: 0.93,
+    };
+  }
+
+  // Left arm (balance arm — or racket arm when Left-Handed is toggled)
+  const lElbowX = cx - shoulderW - (isPro ? 0.048 : 0.056) - strike * (isPro ? 0.028 : 0.012);
   const lElbowY = shoulderY + 0.092 - strike * 0.015;
-  const lWristX = lElbowX - (isPro ? 0.045 : 0.068);
-  const lWristY = lElbowY - (isPro ? 0.032 : 0.004);
+  const lWristX = lElbowX - (isPro ? 0.068 : 0.042) - strike * (isPro ? 0.048 : 0.022);
+  const lWristY = lElbowY - (isPro ? 0.028 : -0.018);
 
   landmarks[POSE_LANDMARK.LEFT_ELBOW] = { x: lElbowX, y: lElbowY, visibility: 0.94 };
-  landmarks[POSE_LANDMARK.LEFT_WRIST] = { x: lWristX, y: lWristY, visibility: 0.92 };
+  landmarks[POSE_LANDMARK.LEFT_WRIST] = { x: lWristX, y: lWristY, visibility: 0.93 };
+  landmarks[POSE_LANDMARK.LEFT_INDEX] = {
+    x: lWristX - 0.024,
+    y: lWristY - (isPro ? 0.026 : -0.008),
+    visibility: 0.91,
+  };
+  landmarks[POSE_LANDMARK.LEFT_PINKY] = {
+    x: lWristX - 0.02,
+    y: lWristY - (isPro ? 0.004 : 0.0),
+    visibility: 0.9,
+  };
 
   // Hips
   const hipY = cy + 0.015 + stanceDrop;
@@ -85,14 +125,14 @@ export function getDemoPoseForTime(
   landmarks[POSE_LANDMARK.LEFT_HIP] = { x: cx - hipW, y: hipY, visibility: 0.97 };
   landmarks[POSE_LANDMARK.RIGHT_HIP] = { x: cx + hipW, y: hipY, visibility: 0.97 };
 
-  // Knees (athletic outward & forward flexion: deeper bend for Pro)
-  const kneeOut = isPro ? 0.072 + strike * 0.016 : 0.046 + strike * 0.01;
-  const kneeY = hipY + (isPro ? 0.105 : 0.125);
+  // Knees
+  const kneeOut = isPro ? 0.072 + strike * 0.016 : 0.042 + strike * 0.01;
+  const kneeY = hipY + (isPro ? 0.105 : 0.128);
   landmarks[POSE_LANDMARK.LEFT_KNEE] = { x: cx - hipW - kneeOut, y: kneeY, visibility: 0.96 };
   landmarks[POSE_LANDMARK.RIGHT_KNEE] = { x: cx + hipW + kneeOut, y: kneeY, visibility: 0.96 };
 
-  // Ankles tucked under knees for true athletic knee bend angle (~134 deg Pro vs ~148 deg My)
-  const ankleSpread = isPro ? 0.056 : 0.038;
+  // Ankles
+  const ankleSpread = isPro ? 0.056 : 0.036;
   const ankleY = kneeY + 0.145;
   landmarks[POSE_LANDMARK.LEFT_ANKLE] = {
     x: cx - hipW - ankleSpread,

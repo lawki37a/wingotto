@@ -4,9 +4,11 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Loader2,
   Pause,
   Play,
   Repeat,
+  Target,
   X,
 } from 'lucide-react';
 import type { ABLoopState, Handedness, PlaybackSpeed } from '../types/padel';
@@ -15,12 +17,14 @@ import { formatTimestamp } from '../utils/timeSync';
 interface MasterTransportBarProps {
   hasAnyVideo: boolean;
   isPlaying: boolean;
+  isAutoSyncing: boolean;
   speed: PlaybackSpeed;
   handedness: Handedness;
   showSkeleton: boolean;
   abLoop: ABLoopState;
   onTogglePlay: () => void;
   onSyncedStep: (frames: number) => void;
+  onAutoSyncContact: () => void;
   onChangeSpeed: (speed: PlaybackSpeed) => void;
   onChangeHandedness: (hand: Handedness) => void;
   onToggleSkeleton: () => void;
@@ -35,12 +39,14 @@ const SPEEDS: PlaybackSpeed[] = [0.25, 0.5, 1];
 export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
   hasAnyVideo,
   isPlaying,
+  isAutoSyncing,
   speed,
   handedness,
   showSkeleton,
   abLoop,
   onTogglePlay,
   onSyncedStep,
+  onAutoSyncContact,
   onChangeSpeed,
   onChangeHandedness,
   onToggleSkeleton,
@@ -57,7 +63,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
       className="bg-[#121824] border border-[#1F2937] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
     >
       {/* Synced Playback Group */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={!hasAnyVideo}
@@ -102,6 +108,22 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           <span>+1f</span>
           <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </button>
+
+        <button
+          type="button"
+          disabled={!hasAnyVideo || isAutoSyncing}
+          onClick={onAutoSyncContact}
+          aria-label="Auto-Sync Contact frame for both videos"
+          title="Auto-detect and jump to peak contact frame (C)"
+          className="min-h-[44px] px-3.5 rounded-lg bg-[#19283B] hover:bg-[#223650] border border-[#38BDF8]/50 active:scale-[0.98] text-xs font-semibold text-[#E0F2FE] flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#C6F135]"
+        >
+          {isAutoSyncing ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#38BDF8]" aria-hidden="true" />
+          ) : (
+            <Target className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
+          )}
+          <span>{isAutoSyncing ? 'Syncing…' : 'Auto-Sync Contact'}</span>
+        </button>
       </div>
 
       {/* Speed Selector */}
@@ -134,7 +156,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
       <div
         role="group"
         aria-label="A-B rally loop controls"
-        className="flex items-center gap-1.5"
+        className="flex flex-wrap items-center gap-1.5"
       >
         <button
           type="button"
@@ -188,7 +210,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
       </div>
 
       {/* Handedness & Skeleton Controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <div
           role="group"
           aria-label="Player handedness"

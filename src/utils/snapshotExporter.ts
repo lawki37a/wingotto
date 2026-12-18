@@ -1,6 +1,6 @@
 import type {
   BiomechanicsMetrics,
-  ComparisonDelta,
+  CoachingCue,
   Handedness,
   NormalizedLandmark,
   PlaybackSpeed,
@@ -25,7 +25,7 @@ export interface SnapshotExportParams {
   proMetrics: BiomechanicsMetrics;
   myRoi: RoiBox | null;
   proRoi: RoiBox | null;
-  deltas: ComparisonDelta;
+  cues: CoachingCue[];
   handedness: Handedness;
   speed: PlaybackSpeed;
   showSkeleton: boolean;
@@ -178,7 +178,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
       ctx.fillText(emptyMsg, fx + (fw - ew) / 2, fy + frameH / 2);
     }
 
-    // Per-player metrics footer strip
+    // Per-player metrics footer strip (4 automatic metrics)
     const myY = fy + frameH;
     ctx.fillStyle = '#101622';
     ctx.fillRect(fx, myY, fw, 63);
@@ -192,19 +192,26 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
         val: metrics.racketElbowAngle !== null ? `${metrics.racketElbowAngle}°` : '--',
       },
       {
-        label: 'Shoulder Tilt',
-        val: metrics.shoulderTilt !== null ? `${metrics.shoulderTilt}°` : '--',
+        label: 'Racket Face',
+        val: metrics.racketOrientation ?? '--',
+      },
+      {
+        label: 'Contact Point',
+        val:
+          metrics.contactPointCm !== null
+            ? `${metrics.contactPointCm >= 0 ? '+' : ''}${metrics.contactPointCm} cm`
+            : '--',
       },
     ];
-    const colW = fw / 3;
+    const colW = fw / 4;
     metricItems.forEach((m, idx) => {
-      const mx = fx + idx * colW + 20;
+      const mx = fx + idx * colW + 18;
       ctx.fillStyle = '#94A3B8';
       ctx.font = '500 13px "Plus Jakarta Sans", sans-serif';
       ctx.fillText(m.label, mx, myY + 24);
 
       ctx.fillStyle = '#F8FAFC';
-      ctx.font = '600 22px "JetBrains Mono", monospace';
+      ctx.font = '600 20px "JetBrains Mono", monospace';
       ctx.fillText(m.val, mx, myY + 50);
     });
   };
@@ -237,7 +244,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
     params.proRoi
   );
 
-  // Bottom Comparison Delta Summary Strip
+  // Bottom Automatic Coaching Cues Strip
   const footerY = panelTop + panelHeaderH + frameH + 86;
   ctx.fillStyle = '#121824';
   ctx.fillRect(pad, footerY, width - pad * 2, 118);
@@ -247,27 +254,16 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('BIOMECHANICAL COMPARISON DELTA', pad + 24, footerY + 32);
+  ctx.fillText('AUTOMATIC COACHING CUES VS. CHINGOTTO', pad + 24, footerY + 32);
 
-  const deltaCols = [
-    { text: params.deltas.kneeSummary, status: params.deltas.kneeStatus },
-    { text: params.deltas.elbowSummary, status: params.deltas.elbowStatus },
-    { text: params.deltas.shoulderSummary, status: params.deltas.shoulderStatus },
-  ];
   const dColW = (width - pad * 2 - 48) / 3;
 
-  deltaCols.forEach((d, idx) => {
+  params.cues.slice(0, 3).forEach((cue, idx) => {
     const dx = pad + 24 + idx * dColW;
     ctx.fillStyle =
-      d.status === 'aligned'
-        ? '#4ADE80'
-        : d.status === 'notice'
-          ? '#FBBF24'
-          : d.status === 'alert'
-            ? '#FB7185'
-            : '#CBD5E1';
-    ctx.font = '600 22px "JetBrains Mono", monospace';
-    ctx.fillText(d.text, dx, footerY + 78);
+      cue.tone === 'good' ? '#4ADE80' : cue.tone === 'adjust' ? '#FBBF24' : '#CBD5E1';
+    ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(cue.headline, dx, footerY + 76, dColW - 24);
   });
 
   return new Promise<boolean>((resolve) => {

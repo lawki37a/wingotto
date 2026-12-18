@@ -8,6 +8,7 @@ interface ShortcutsDialogProps {
 
 const SHORTCUTS = [
   { keys: 'Space', action: 'Play / Pause both videos together' },
+  { keys: 'C', action: 'Auto-Sync Contact (jump to peak swing/contact frame)' },
   { keys: ', / .', action: 'Synced frame step (-1 frame / +1 frame at 30fps)' },
   { keys: 'A / D', action: 'Nudge My Video (-1f / +1f) · Hold Shift for ±0.5s' },
   { keys: 'J / L', action: 'Nudge Pro Reference (-1f / +1f) · Hold Shift for ±0.5s' },
