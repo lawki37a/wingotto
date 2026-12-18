@@ -1,0 +1,291 @@
+import type {
+  BiomechanicsMetrics,
+  ComparisonDelta,
+  Handedness,
+  NormalizedLandmark,
+  PlaybackSpeed,
+  RoiBox,
+} from '../types/padel';
+import { drawCourtFrame } from './demoClips';
+import { computeContainedRect, drawPoseOverlay } from './skeletonRenderer';
+import { formatTimestamp } from './timeSync';
+
+export interface SnapshotExportParams {
+  myVideo: HTMLVideoElement | null;
+  proVideo: HTMLVideoElement | null;
+  myIsDemo: boolean;
+  proIsDemo: boolean;
+  myFileName: string | null;
+  proFileName: string | null;
+  myTime: number;
+  proTime: number;
+  myLandmarks: NormalizedLandmark[] | null;
+  proLandmarks: NormalizedLandmark[] | null;
+  myMetrics: BiomechanicsMetrics;
+  proMetrics: BiomechanicsMetrics;
+  myRoi: RoiBox | null;
+  proRoi: RoiBox | null;
+  deltas: ComparisonDelta;
+  handedness: Handedness;
+  speed: PlaybackSpeed;
+  showSkeleton: boolean;
+}
+
+/**
+ * Renders a combined 1920x1040 side-by-side analysis PNG with both video frames,
+ * skeletons, timestamps, angle readouts, and comparison deltas stamped onto it,
+ * then downloads it locally without any network call.
+ */
+export async function exportComparisonSnapshot(params: SnapshotExportParams): Promise<boolean> {
+  const width = 1920;
+  const height = 1040;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  // Base canvas background
+  ctx.fillStyle = '#0B0F17';
+  ctx.fillRect(0, 0, width, height);
+
+  // Header strip
+  ctx.fillStyle = '#121824';
+  ctx.fillRect(0, 0, width, 76);
+  ctx.fillStyle = '#1F2937';
+  ctx.fillRect(0, 75, width, 1);
+
+  ctx.fillStyle = '#F3F5F8';
+  ctx.font = '700 32px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('PADEL MOVEMENT COMPARE', 36, 48);
+
+  const metaText = `${params.handedness === 'right' ? 'Right-Handed' : 'Left-Handed'}  ·  Speed ${params.speed}x  ·  Skeleton ${params.showSkeleton ? 'On' : 'Off'}  ·  ${new Date().toLocaleDateString()}`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '500 16px "Plus Jakarta Sans", sans-serif';
+  const metaW = ctx.measureText(metaText).width;
+  ctx.fillText(metaText, width - metaW - 36, 46);
+
+  // Video panels layout
+  const pad = 32;
+  const gap = 24;
+  const panelW = (width - pad * 2 - gap) / 2;
+  const panelTop = 100;
+  const panelHeaderH = 48;
+  const frameH = 660;
+
+  const drawPanel = (
+    slot: 'my' | 'pro',
+    x: number,
+    title: string,
+    fileName: string | null,
+    isDemo: boolean,
+    timeSec: number,
+    accent: string,
+    video: HTMLVideoElement | null,
+    landmarks: NormalizedLandmark[] | null,
+    metrics: BiomechanicsMetrics,
+    roi: RoiBox | null
+  ) => {
+    // Panel container
+    ctx.fillStyle = '#121824';
+    ctx.fillRect(x, panelTop, panelW, panelHeaderH + frameH + 64);
+    ctx.strokeStyle = '#1F2937';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, panelTop, panelW, panelHeaderH + frameH + 64);
+
+    // Panel header (dynamic measurement so title, filename, and timestamp never overlap)
+    ctx.fillStyle = accent;
+    ctx.font = '700 22px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(title, x + 18, panelTop + 31);
+    const titleWidth = ctx.measureText(title).width;
+
+    const ts = formatTimestamp(timeSec, true);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '600 18px "JetBrains Mono", monospace';
+    const tsW = ctx.measureText(ts).width;
+    const tsX = x + panelW - tsW - 18;
+    ctx.fillText(ts, tsX, panelTop + 31);
+
+    const fileStartX = x + 18 + titleWidth + 18;
+    const maxFileWidth = Math.max(0, tsX - fileStartX - 20);
+    if (maxFileWidth > 40) {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '500 14px "Plus Jakarta Sans", sans-serif';
+      let label = fileName ?? 'No video loaded';
+      while (label.length > 4 && ctx.measureText(label).width > maxFileWidth) {
+        label = `${label.slice(0, -2)}…`;
+      }
+      ctx.fillText(label, fileStartX, panelTop + 30);
+    }
+
+    // Video frame matte
+    const fx = x + 1;
+    const fy = panelTop + panelHeaderH;
+    const fw = panelW - 2;
+    ctx.fillStyle = '#070A10';
+    ctx.fillRect(fx, fy, fw, frameH);
+
+    if (isDemo) {
+      const rect = computeContainedRect(fw, frameH, 640, 400);
+      const drawRect = {
+        x: fx + rect.x,
+        y: fy + rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+      ctx.save();
+      ctx.translate(drawRect.x, drawRect.y);
+      drawCourtFrame(ctx, drawRect.width, drawRect.height, slot, timeSec);
+      ctx.restore();
+
+      drawPoseOverlay({
+        ctx,
+        rect: drawRect,
+        landmarks,
+        metrics,
+        handedness: params.handedness,
+        accentColor: accent,
+        showSkeleton: params.showSkeleton,
+        roi,
+        scaleFactor: 1.35,
+      });
+    } else if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      const rect = computeContainedRect(fw, frameH, video.videoWidth, video.videoHeight);
+      const drawRect = {
+        x: fx + rect.x,
+        y: fy + rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+      ctx.drawImage(video, drawRect.x, drawRect.y, drawRect.width, drawRect.height);
+
+      drawPoseOverlay({
+        ctx,
+        rect: drawRect,
+        landmarks,
+        metrics,
+        handedness: params.handedness,
+        accentColor: accent,
+        showSkeleton: params.showSkeleton,
+        roi,
+        scaleFactor: 1.35,
+      });
+    } else {
+      ctx.fillStyle = '#475569';
+      ctx.font = '500 18px "Plus Jakarta Sans", sans-serif';
+      const emptyMsg = 'No video frame available';
+      const ew = ctx.measureText(emptyMsg).width;
+      ctx.fillText(emptyMsg, fx + (fw - ew) / 2, fy + frameH / 2);
+    }
+
+    // Per-player metrics footer strip
+    const myY = fy + frameH;
+    ctx.fillStyle = '#101622';
+    ctx.fillRect(fx, myY, fw, 63);
+    ctx.fillStyle = '#1F2937';
+    ctx.fillRect(fx, myY, fw, 1);
+
+    const metricItems = [
+      { label: 'Knee Bend', val: metrics.kneeBend !== null ? `${metrics.kneeBend}°` : '--' },
+      {
+        label: 'Racket Elbow',
+        val: metrics.racketElbowAngle !== null ? `${metrics.racketElbowAngle}°` : '--',
+      },
+      {
+        label: 'Shoulder Tilt',
+        val: metrics.shoulderTilt !== null ? `${metrics.shoulderTilt}°` : '--',
+      },
+    ];
+    const colW = fw / 3;
+    metricItems.forEach((m, idx) => {
+      const mx = fx + idx * colW + 20;
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '500 13px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(m.label, mx, myY + 24);
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '600 22px "JetBrains Mono", monospace';
+      ctx.fillText(m.val, mx, myY + 50);
+    });
+  };
+
+  drawPanel(
+    'my',
+    pad,
+    'MY VIDEO',
+    params.myFileName,
+    params.myIsDemo,
+    params.myTime,
+    '#C6F135',
+    params.myVideo,
+    params.myLandmarks,
+    params.myMetrics,
+    params.myRoi
+  );
+
+  drawPanel(
+    'pro',
+    pad + panelW + gap,
+    'PRO REFERENCE (CHINGOTTO)',
+    params.proFileName,
+    params.proIsDemo,
+    params.proTime,
+    '#38BDF8',
+    params.proVideo,
+    params.proLandmarks,
+    params.proMetrics,
+    params.proRoi
+  );
+
+  // Bottom Comparison Delta Summary Strip
+  const footerY = panelTop + panelHeaderH + frameH + 86;
+  ctx.fillStyle = '#121824';
+  ctx.fillRect(pad, footerY, width - pad * 2, 118);
+  ctx.strokeStyle = '#1F2937';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(pad, footerY, width - pad * 2, 118);
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('BIOMECHANICAL COMPARISON DELTA', pad + 24, footerY + 32);
+
+  const deltaCols = [
+    { text: params.deltas.kneeSummary, status: params.deltas.kneeStatus },
+    { text: params.deltas.elbowSummary, status: params.deltas.elbowStatus },
+    { text: params.deltas.shoulderSummary, status: params.deltas.shoulderStatus },
+  ];
+  const dColW = (width - pad * 2 - 48) / 3;
+
+  deltaCols.forEach((d, idx) => {
+    const dx = pad + 24 + idx * dColW;
+    ctx.fillStyle =
+      d.status === 'aligned'
+        ? '#4ADE80'
+        : d.status === 'notice'
+          ? '#FBBF24'
+          : d.status === 'alert'
+            ? '#FB7185'
+            : '#CBD5E1';
+    ctx.font = '600 22px "JetBrains Mono", monospace';
+    ctx.fillText(d.text, dx, footerY + 78);
+  });
+
+  return new Promise<boolean>((resolve) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        resolve(false);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      a.href = url;
+      a.download = `padel-compare-${stamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      resolve(true);
+    }, 'image/png');
+  });
+}
