@@ -221,27 +221,142 @@ export function calculateContactPointCm(
   return Math.round(normalizedForward * AVG_SHOULDER_WIDTH_CM);
 }
 
+export interface ExtractOptions {
+  /** MediaPipe 3D world landmarks (metres, hip-centred). Used for view-independent angles. */
+  worldLandmarks?: NormalizedLandmark[] | null;
+  /** Video width / height. Corrects 2D measurements for non-square normalized coordinates. */
+  aspectRatio?: number | null;
+}
+
+/**
+ * Rescales normalized x by the frame aspect ratio so x and y share the same unit.
+ */
+export function toIsotropic(
+  landmarks: NormalizedLandmark[],
+  aspectRatio: number | null | undefined
+): NormalizedLandmark[] {
+  if (!aspectRatio || !Number.isFinite(aspectRatio) || aspectRatio <= 0 || aspectRatio === 1) {
+    return landmarks;
+  }
+  return landmarks.map((lm) => ({ ...lm, x: lm.x * aspectRatio }));
+}
+
+function withImageVisibility(
+  world: NormalizedLandmark[],
+  image: NormalizedLandmark[]
+): NormalizedLandmark[] {
+  return world.map((lm, i) => ({
+    ...lm,
+    visibility: typeof lm.visibility === 'number' ? lm.visibility : image[i]?.visibility,
+  }));
+}
+
+/**
+ * 3D interior angle in degrees [0..180] at vertex `b`, using x, y and z.
+ */
+export function calculateJointAngle3D(
+  a: NormalizedLandmark | undefined,
+  b: NormalizedLandmark | undefined,
+  c: NormalizedLandmark | undefined
+): number | null {
+  if (!isLandmarkVisible(a) || !isLandmarkVisible(b) || !isLandmarkVisible(c)) {
+    return null;
+  }
+  const az = a.z ?? 0;
+  const bz = b.z ?? 0;
+  const cz = c.z ?? 0;
+  const ba = [a.x - b.x, a.y - b.y, az - bz];
+  const bc = [c.x - b.x, c.y - b.y, cz - bz];
+  const magBA = Math.hypot(ba[0], ba[1], ba[2]);
+  const magBC = Math.hypot(bc[0], bc[1], bc[2]);
+  if (magBA < 1e-6 || magBC < 1e-6) return null;
+  const dot = ba[0] * bc[0] + ba[1] * bc[1] + ba[2] * bc[2];
+  const cosTheta = Math.max(-1, Math.min(1, dot / (magBA * magBC)));
+  return Math.round((Math.acos(cosTheta) * 180) / Math.PI);
+}
+
+/**
+ * Contact point from 3D world landmarks (metres): how far the racket wrist is in front of the
+ * hitting shoulder, measured along the direction the chest faces. Real centimetres, and it does
+ * not depend on which way the player faces in the video.
+ */
+export function calculateContactPointCm3D(
+  world: NormalizedLandmark[],
+  handedness: Handedness
+): number | null {
+  const ls = world[POSE_LANDMARK.LEFT_SHOULDER];
+  const rs = world[POSE_LANDMARK.RIGHT_SHOULDER];
+  const nose = world[POSE_LANDMARK.NOSE];
+  const wrist =
+    handedness === 'right' ? world[POSE_LANDMARK.RIGHT_WRIST] : world[POSE_LANDMARK.LEFT_WRIST];
+  const hitShoulder = handedness === 'right' ? rs : ls;
+  if (
+    !isLandmarkVisible(ls) ||
+    !isLandmarkVisible(rs) ||
+    !isLandmarkVisible(wrist, MIN_HAND_VISIBILITY) ||
+    !nose
+  ) {
+    return null;
+  }
+
+  // Chest direction: horizontal (x-z plane) perpendicular to the shoulder line
+  const sx = rs.x - ls.x;
+  const sz = (rs.z ?? 0) - (ls.z ?? 0);
+  let fx = -sz;
+  let fz = sx;
+  const fLen = Math.hypot(fx, fz);
+  if (fLen < 1e-4) return null;
+  fx /= fLen;
+  fz /= fLen;
+
+  // Pick the side the nose is on, so "forward" is where the player faces
+  const midX = (ls.x + rs.x) / 2;
+  const midZ = ((ls.z ?? 0) + (rs.z ?? 0)) / 2;
+  const noseDot = (nose.x - midX) * fx + ((nose.z ?? 0) - midZ) * fz;
+  if (noseDot < 0) {
+    fx = -fx;
+    fz = -fz;
+  }
+
+  const forwardM =
+    (wrist.x - hitShoulder.x) * fx + ((wrist.z ?? 0) - (hitShoulder.z ?? 0)) * fz;
+  return Math.round(forwardM * 100);
+}
+
 /**
  * Extracts padel biomechanical metrics from a MediaPipe 33-landmark pose array.
  */
 export function extractBiomechanics(
-  landmarks: NormalizedLandmark[] | null | undefined,
-  handedness: Handedness
+  rawLandmarks: NormalizedLandmark[] | null | undefined,
+  handedness: Handedness,
+  options: ExtractOptions = {}
 ): BiomechanicsMetrics {
-  if (!landmarks || landmarks.length < 29) {
+  if (!rawLandmarks || rawLandmarks.length < 29) {
     return EMPTY_METRICS;
   }
 
-  const leftKneeBend = calculateJointAngle(
-    landmarks[POSE_LANDMARK.LEFT_HIP],
-    landmarks[POSE_LANDMARK.LEFT_KNEE],
-    landmarks[POSE_LANDMARK.LEFT_ANKLE]
+  // Normalized image coords use different units for x (width) and y (height). Rescale x so
+  // 2D angles are measured in true pixel proportions instead of being skewed by the aspect ratio.
+  const landmarks = toIsotropic(rawLandmarks, options.aspectRatio);
+  const world =
+    options.worldLandmarks && options.worldLandmarks.length >= 29
+      ? withImageVisibility(options.worldLandmarks, rawLandmarks)
+      : null;
+  // Joint angles from 3D world landmarks barely change with camera position, so a phone on the
+  // fence and a broadcast camera give comparable numbers. Fall back to 2D for demo clips.
+  const angleSource = world ?? landmarks;
+  const jointAngle = world ? calculateJointAngle3D : calculateJointAngle;
+
+  const leftKneeBend = jointAngle(
+    angleSource[POSE_LANDMARK.LEFT_HIP],
+    angleSource[POSE_LANDMARK.LEFT_KNEE],
+    angleSource[POSE_LANDMARK.LEFT_ANKLE]
   );
 
-  const rightKneeBend = calculateJointAngle(
-    landmarks[POSE_LANDMARK.RIGHT_HIP],
-    landmarks[POSE_LANDMARK.RIGHT_KNEE],
-    landmarks[POSE_LANDMARK.RIGHT_ANKLE]
+  const rightKneeBend = jointAngle(
+    angleSource[POSE_LANDMARK.RIGHT_HIP],
+    angleSource[POSE_LANDMARK.RIGHT_KNEE],
+    angleSource[POSE_LANDMARK.RIGHT_ANKLE]
   );
 
   let kneeBend: number | null = null;
@@ -253,15 +368,15 @@ export function extractBiomechanics(
 
   const racketElbowAngle =
     handedness === 'right'
-      ? calculateJointAngle(
-          landmarks[POSE_LANDMARK.RIGHT_SHOULDER],
-          landmarks[POSE_LANDMARK.RIGHT_ELBOW],
-          landmarks[POSE_LANDMARK.RIGHT_WRIST]
+      ? jointAngle(
+          angleSource[POSE_LANDMARK.RIGHT_SHOULDER],
+          angleSource[POSE_LANDMARK.RIGHT_ELBOW],
+          angleSource[POSE_LANDMARK.RIGHT_WRIST]
         )
-      : calculateJointAngle(
-          landmarks[POSE_LANDMARK.LEFT_SHOULDER],
-          landmarks[POSE_LANDMARK.LEFT_ELBOW],
-          landmarks[POSE_LANDMARK.LEFT_WRIST]
+      : jointAngle(
+          angleSource[POSE_LANDMARK.LEFT_SHOULDER],
+          angleSource[POSE_LANDMARK.LEFT_ELBOW],
+          angleSource[POSE_LANDMARK.LEFT_WRIST]
         );
 
   const tilt = calculateShoulderTilt(
@@ -284,7 +399,9 @@ export function extractBiomechanics(
           'left'
         );
 
-  const contactPointCm = calculateContactPointCm(landmarks, handedness);
+  const contactPointCm = world
+    ? calculateContactPointCm3D(world, handedness)
+    : calculateContactPointCm(landmarks, handedness);
 
   return {
     kneeBend,

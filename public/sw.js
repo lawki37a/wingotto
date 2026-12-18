@@ -1,9 +1,12 @@
-const APP_CACHE = 'wingotto-shell-v3';
-const ML_CACHE = 'wingotto-ml-v3';
+const APP_CACHE = 'wingotto-shell-v4';
+const ML_CACHE = 'wingotto-ml-v4';
 const VALID_CACHES = [APP_CACHE, ML_CACHE];
 
 const POSE_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+
+const HAND_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 const SHELL_RELATIVE_PATHS = [
   './',
@@ -160,7 +163,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  const isPoseModel = request.url === POSE_MODEL_URL;
+  const isPoseModel = request.url === POSE_MODEL_URL || request.url === HAND_MODEL_URL;
   const isWasmAsset = url.origin === self.location.origin && url.pathname.includes('/mediapipe/wasm/');
   const isFontAsset =
     url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';

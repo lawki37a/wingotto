@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Film, Keyboard, Loader2 } from 'lucide-react';
+import { Camera, Check, Film, Hand, Keyboard, Loader2 } from 'lucide-react';
 import type {
   ABLoopState,
   Handedness,
@@ -16,6 +16,7 @@ import {
 import { detectPeakContactInVideo } from './utils/contactDetector';
 import { generateDemoVideoBlobUrl, getDemoPoseForTime } from './utils/demoClips';
 import { poseEngine } from './utils/poseEngine';
+import { smoothPose, type SmoothingState } from './utils/poseSmoothing';
 import { exportComparisonSnapshot } from './utils/snapshotExporter';
 import {
   clampTime,
@@ -24,6 +25,12 @@ import {
   stepFrame,
 } from './utils/timeSync';
 import { ComparisonDeltaBar } from './components/ComparisonDeltaBar';
+import { GripCheckDialog } from './components/GripCheckDialog';
+import { MovementPanel } from './components/MovementPanel';
+import { PhasePanel } from './components/PhasePanel';
+import { analyzeMovement, compareMovement, type MovementSummary } from './utils/movement';
+import { scanMovement } from './utils/movementScanner';
+import { EMPTY_PHASE_MARKS, type PhaseId, type PhaseMarks } from './utils/strokePhases';
 import { MasterTransportBar } from './components/MasterTransportBar';
 import { OfflineReadyBadge } from './components/OfflineReadyBadge';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -38,6 +45,10 @@ interface SlotMediaState {
   duration: number;
   roi: RoiBox | null;
   landmarks: NormalizedLandmark[] | null;
+  /** 3D world landmarks (metres) from MediaPipe; null for demo clips */
+  worldLandmarks: NormalizedLandmark[] | null;
+  /** Video width / height, used to correct 2D measurements */
+  aspectRatio: number | null;
 }
 
 const INITIAL_SLOT: SlotMediaState = {
@@ -48,6 +59,8 @@ const INITIAL_SLOT: SlotMediaState = {
   duration: 0,
   roi: null,
   landmarks: null,
+  worldLandmarks: null,
+  aspectRatio: null,
 };
 
 export default function App() {
@@ -59,7 +72,9 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(0.5);
-  const [handedness, setHandedness] = useState<Handedness>('right');
+  const [myHandedness, setMyHandedness] = useState<Handedness>('right');
+  const [proHandedness, setProHandedness] = useState<Handedness>('right');
+  const smoothingRef = useRef<Record<PlayerSlot, SmoothingState | null>>({ my: null, pro: null });
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [selectingRoiSlot, setSelectingRoiSlot] = useState<PlayerSlot | null>(null);
 
@@ -75,6 +90,12 @@ export default function App() {
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [snapshotStatus, setSnapshotStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showGripCheck, setShowGripCheck] = useState(false);
+  const [myPhases, setMyPhases] = useState<PhaseMarks>(EMPTY_PHASE_MARKS);
+  const [proPhases, setProPhases] = useState<PhaseMarks>(EMPTY_PHASE_MARKS);
+  const [isAnalyzingMovement, setIsAnalyzingMovement] = useState(false);
+  const [myMovement, setMyMovement] = useState<MovementSummary | null>(null);
+  const [proMovement, setProMovement] = useState<MovementSummary | null>(null);
 
   // Refs for RAF loop & keyboard handlers so they never read stale state
   const mySlotRef = useRef(mySlot);
@@ -115,7 +136,6 @@ export default function App() {
     const setSlot = slot === 'my' ? setMySlot : setProSlot;
 
     if (!video || !state.videoUrl) return;
-    if (!showSkeletonRef.current) return;
 
     const activeRoi = roiOverride !== undefined ? roiOverride : state.roi;
 
@@ -125,17 +145,29 @@ export default function App() {
       return;
     }
 
-    const detected = poseEngine.detectFromVideo(video, activeRoi);
+    const detected = poseEngine.detectPoseFromVideo(video, activeRoi);
     if (detected !== null) {
-      setSlot((prev) => ({ ...prev, landmarks: detected }));
+      const smoothed = smoothPose(
+        smoothingRef.current[slot],
+        video.currentTime,
+        detected.landmarks,
+        detected.worldLandmarks
+      );
+      smoothingRef.current[slot] = smoothed;
+      setSlot((prev) => ({
+        ...prev,
+        landmarks: smoothed.landmarks,
+        worldLandmarks: smoothed.worldLandmarks,
+        aspectRatio: detected.aspectRatio,
+      }));
     }
   }, []);
 
-  // Ensure MediaPipe model is loaded whenever a real user video is loaded and skeleton is on
+  // Ensure MediaPipe model is loaded whenever a real user video is loaded (metrics need it even with the skeleton hidden)
   useEffect(() => {
     const hasRealVideo =
       (mySlot.videoUrl && !mySlot.isDemo) || (proSlot.videoUrl && !proSlot.isDemo);
-    if (hasRealVideo && showSkeleton && poseStatus === 'idle') {
+    if (hasRealVideo && poseStatus === 'idle') {
       poseEngine.ensureLoaded().then((ready) => {
         if (ready) {
           runPoseForSlot('my');
@@ -143,7 +175,7 @@ export default function App() {
         }
       });
     }
-  }, [mySlot.videoUrl, mySlot.isDemo, proSlot.videoUrl, proSlot.isDemo, showSkeleton, poseStatus, runPoseForSlot]);
+  }, [mySlot.videoUrl, mySlot.isDemo, proSlot.videoUrl, proSlot.isDemo, poseStatus, runPoseForSlot]);
 
   // Trigger immediate pose refresh when skeleton is toggled back on
   useEffect(() => {
@@ -192,7 +224,7 @@ export default function App() {
       }
 
       // Throttle pose inference to ~18fps during live playback for smooth mobile/laptop framerate
-      if (showSkeletonRef.current && now - lastPoseMs >= 55) {
+      if (now - lastPoseMs >= 55) {
         lastPoseMs = now;
         runPoseForSlot('my');
         runPoseForSlot('pro');
@@ -214,6 +246,9 @@ export default function App() {
       setSelectingRoiSlot((prev) => (prev === slot ? null : prev));
 
       const setSlot = slot === 'my' ? setMySlot : setProSlot;
+      smoothingRef.current[slot] = null;
+      (slot === 'my' ? setMyPhases : setProPhases)(EMPTY_PHASE_MARKS);
+      (slot === 'my' ? setMyMovement : setProMovement)(null);
       setSlot((prev) => {
         if (prev.videoUrl) URL.revokeObjectURL(prev.videoUrl);
         return {
@@ -224,6 +259,8 @@ export default function App() {
           duration: 0,
           roi: null,
           landmarks: null,
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
@@ -257,6 +294,8 @@ export default function App() {
           duration: 3.0,
           roi: null,
           landmarks: getDemoPoseForTime('my', 0, null),
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
@@ -270,10 +309,16 @@ export default function App() {
           duration: 3.0,
           roi: null,
           landmarks: getDemoPoseForTime('pro', 0, null),
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
       setAbLoop({ enabled: false, pointA: null, pointB: null, proPointA: null });
+      setMyPhases(EMPTY_PHASE_MARKS);
+      setProPhases(EMPTY_PHASE_MARKS);
+      setMyMovement(null);
+      setProMovement(null);
     } finally {
       setIsLoadingDemo(false);
     }
@@ -439,6 +484,7 @@ export default function App() {
   const handleCommitRoi = useCallback(
     (slot: PlayerSlot, roi: RoiBox | null) => {
       const setSlot = slot === 'my' ? setMySlot : setProSlot;
+      smoothingRef.current[slot] = null;
       setSlot((prev) => ({ ...prev, roi }));
       setSelectingRoiSlot(null);
       requestAnimationFrame(() => runPoseForSlot(slot, roi));
@@ -448,16 +494,93 @@ export default function App() {
 
   // Compute live biomechanical metrics & 3 plain-language coaching cues
   const myMetrics = useMemo(
-    () => extractBiomechanics(mySlot.landmarks, handedness),
-    [mySlot.landmarks, handedness]
+    () =>
+      extractBiomechanics(mySlot.landmarks, myHandedness, {
+        worldLandmarks: mySlot.worldLandmarks,
+        aspectRatio: mySlot.aspectRatio,
+      }),
+    [mySlot.landmarks, mySlot.worldLandmarks, mySlot.aspectRatio, myHandedness]
   );
   const proMetrics = useMemo(
-    () => extractBiomechanics(proSlot.landmarks, handedness),
-    [proSlot.landmarks, handedness]
+    () =>
+      extractBiomechanics(proSlot.landmarks, proHandedness, {
+        worldLandmarks: proSlot.worldLandmarks,
+        aspectRatio: proSlot.aspectRatio,
+      }),
+    [proSlot.landmarks, proSlot.worldLandmarks, proSlot.aspectRatio, proHandedness]
   );
   const coachingCues = useMemo(
     () => generateCoachingCues(myMetrics, proMetrics),
     [myMetrics, proMetrics]
+  );
+
+  const myMetricsRef = useRef(myMetrics);
+  const proMetricsRef = useRef(proMetrics);
+  myMetricsRef.current = myMetrics;
+  proMetricsRef.current = proMetrics;
+
+  const handleMarkPhase = useCallback((slot: PlayerSlot, phase: PhaseId) => {
+    const video = slot === 'my' ? myVideoRef.current : proVideoRef.current;
+    const state = slot === 'my' ? mySlotRef.current : proSlotRef.current;
+    const metrics = slot === 'my' ? myMetricsRef.current : proMetricsRef.current;
+    const timeSec = video?.currentTime ?? state.currentTime;
+    (slot === 'my' ? setMyPhases : setProPhases)((prev) => ({
+      ...prev,
+      [phase]: { timeSec, metrics },
+    }));
+  }, []);
+
+  const handleClearPhase = useCallback((slot: PlayerSlot, phase: PhaseId) => {
+    (slot === 'my' ? setMyPhases : setProPhases)((prev) => ({ ...prev, [phase]: null }));
+  }, []);
+
+  const myPhasesRef = useRef(myPhases);
+  const proPhasesRef = useRef(proPhases);
+  myPhasesRef.current = myPhases;
+  proPhasesRef.current = proPhases;
+
+  const handleJumpToPhase = useCallback(
+    (phase: PhaseId) => {
+      pauseAll();
+      const my = myPhasesRef.current[phase];
+      const pro = proPhasesRef.current[phase];
+      if (my) seekSlot('my', my.timeSec);
+      if (pro) seekSlot('pro', pro.timeSec);
+    },
+    [pauseAll, seekSlot]
+  );
+
+  const handleAnalyzeMovement = useCallback(async () => {
+    if (isAnalyzingMovement) return;
+    pauseAll();
+    setIsAnalyzingMovement(true);
+    try {
+      const run = async (slot: PlayerSlot) => {
+        const state = slot === 'my' ? mySlotRef.current : proSlotRef.current;
+        if (!state.videoUrl) return null;
+        const video = slot === 'my' ? myVideoRef.current : proVideoRef.current;
+        const samples = await scanMovement({
+          video,
+          slot,
+          isDemo: state.isDemo,
+          duration: state.duration,
+          currentTime: video?.currentTime ?? state.currentTime,
+          roi: state.roi,
+          abLoop: slot === 'my' ? abLoopRef.current : undefined,
+        });
+        smoothingRef.current[slot] = null;
+        return analyzeMovement(samples, slot === 'my' ? myHandedness : proHandedness);
+      };
+      setMyMovement(await run('my'));
+      setProMovement(await run('pro'));
+    } finally {
+      setIsAnalyzingMovement(false);
+    }
+  }, [isAnalyzingMovement, pauseAll, myHandedness, proHandedness]);
+
+  const movementCues = useMemo(
+    () => (myMovement && proMovement ? compareMovement(myMovement, proMovement) : []),
+    [myMovement, proMovement]
   );
 
   const handleAutoSyncContact = useCallback(async () => {
@@ -478,7 +601,7 @@ export default function App() {
             duration: mySlotRef.current.duration,
             currentTime: myVideoRef.current?.currentTime ?? mySlotRef.current.currentTime,
             roi: mySlotRef.current.roi,
-            handedness,
+            handedness: myHandedness,
             abLoop: abLoopRef.current,
           })
         : null;
@@ -491,7 +614,7 @@ export default function App() {
             duration: proSlotRef.current.duration,
             currentTime: proVideoRef.current?.currentTime ?? proSlotRef.current.currentTime,
             roi: proSlotRef.current.roi,
-            handedness,
+            handedness: proHandedness,
           })
         : null;
 
@@ -500,7 +623,7 @@ export default function App() {
     } finally {
       setIsAutoSyncing(false);
     }
-  }, [isAutoSyncing, pauseAll, handedness, seekSlot]);
+  }, [isAutoSyncing, pauseAll, myHandedness, proHandedness, seekSlot]);
 
   const handleSaveSnapshot = useCallback(async () => {
     if (snapshotStatus === 'saving') return;
@@ -521,7 +644,8 @@ export default function App() {
       myRoi: mySlotRef.current.roi,
       proRoi: proSlotRef.current.roi,
       cues: coachingCues,
-      handedness,
+      myHandedness,
+      proHandedness,
       speed,
       showSkeleton,
     });
@@ -529,7 +653,7 @@ export default function App() {
     if (ok) {
       setTimeout(() => setSnapshotStatus('idle'), 2200);
     }
-  }, [snapshotStatus, myMetrics, proMetrics, coachingCues, handedness, speed, showSkeleton]);
+  }, [snapshotStatus, myMetrics, proMetrics, coachingCues, myHandedness, proHandedness, speed, showSkeleton]);
 
   // Laptop keyboard shortcuts
   useEffect(() => {
@@ -544,7 +668,7 @@ export default function App() {
       ) {
         return;
       }
-      if (showShortcuts) return;
+      if (showShortcuts || showGripCheck) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -590,6 +714,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showShortcuts,
+    showGripCheck,
     handleTogglePlay,
     handleSyncedStep,
     handleNudgeSlotSeconds,
@@ -638,6 +763,15 @@ export default function App() {
             <span>Shortcuts</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowGripCheck(true)}
+            className="hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Hand className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Grip Check</span>
+          </button>
+
           <PWAInstallButton />
         </nav>
 
@@ -684,6 +818,15 @@ export default function App() {
             <span>{isLoadingDemo ? 'Preparing Sample...' : 'Load Sample Match'}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowGripCheck(true)}
+            className="min-h-[40px] px-3 rounded-lg bg-[#121824] border border-[#1F2937] text-[#E2E8F0] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Hand className="w-3.5 h-3.5 text-[#C6F135]" aria-hidden="true" />
+            <span>Grip Check</span>
+          </button>
+
           <PWAInstallButton />
         </div>
 
@@ -701,7 +844,7 @@ export default function App() {
             duration={mySlot.duration}
             landmarks={mySlot.landmarks}
             metrics={myMetrics}
-            handedness={handedness}
+            handedness={myHandedness}
             showSkeleton={showSkeleton}
             roi={mySlot.roi}
             isSelectingRoi={selectingRoiSlot === 'my'}
@@ -750,7 +893,7 @@ export default function App() {
             duration={proSlot.duration}
             landmarks={proSlot.landmarks}
             metrics={proMetrics}
-            handedness={handedness}
+            handedness={proHandedness}
             showSkeleton={showSkeleton}
             roi={proSlot.roi}
             isSelectingRoi={selectingRoiSlot === 'pro'}
@@ -796,14 +939,17 @@ export default function App() {
           isPlaying={isPlaying}
           isAutoSyncing={isAutoSyncing}
           speed={speed}
-          handedness={handedness}
+          myHandedness={myHandedness}
+          proHandedness={proHandedness}
           showSkeleton={showSkeleton}
           abLoop={abLoop}
           onTogglePlay={handleTogglePlay}
           onSyncedStep={handleSyncedStep}
           onAutoSyncContact={handleAutoSyncContact}
           onChangeSpeed={setSpeed}
-          onChangeHandedness={setHandedness}
+          onChangeHandedness={(slot, hand) =>
+            slot === 'my' ? setMyHandedness(hand) : setProHandedness(hand)
+          }
           onToggleSkeleton={() => setShowSkeleton((v) => !v)}
           onSetPointA={handleSetPointA}
           onSetPointB={handleSetPointB}
@@ -811,6 +957,25 @@ export default function App() {
           onClearABLoop={() =>
             setAbLoop({ enabled: false, pointA: null, pointB: null, proPointA: null })
           }
+        />
+
+        <PhasePanel
+          myMarks={myPhases}
+          proMarks={proPhases}
+          hasMy={!!mySlot.videoUrl}
+          hasPro={!!proSlot.videoUrl}
+          onMark={handleMarkPhase}
+          onClear={handleClearPhase}
+          onJump={handleJumpToPhase}
+        />
+
+        <MovementPanel
+          hasAnyVideo={hasAnyVideo}
+          isAnalyzing={isAnalyzingMovement}
+          my={myMovement}
+          pro={proMovement}
+          cues={movementCues}
+          onAnalyze={handleAnalyzeMovement}
         />
 
         {/* Quiet Inline Contextual Footer / Model Notice */}
@@ -845,6 +1010,11 @@ export default function App() {
       </main>
 
       <ShortcutsDialog open={showShortcuts} onClose={() => setShowShortcuts(false)} />
+      <GripCheckDialog
+        open={showGripCheck}
+        handedness={myHandedness}
+        onClose={() => setShowGripCheck(false)}
+      />
       <OfflineIndicator />
     </div>
   );

@@ -1,9 +1,5 @@
 import type { ABLoopState, Handedness, NormalizedLandmark, PlayerSlot, RoiBox } from '../types/padel';
-import {
-  calculateContactPointCm,
-  extractBiomechanics,
-  POSE_LANDMARK,
-} from './biomechanics';
+import { extractBiomechanics, POSE_LANDMARK, type ExtractOptions } from './biomechanics';
 import { getDemoPoseForTime } from './demoClips';
 import { poseEngine } from './poseEngine';
 
@@ -52,20 +48,22 @@ export function computeScanWindow(
 export function scoreContactFrame(
   landmarks: NormalizedLandmark[] | null,
   prevLandmarks: NormalizedLandmark[] | null,
-  handedness: Handedness
+  handedness: Handedness,
+  options: ExtractOptions = {}
 ): number {
   if (!landmarks || landmarks.length < 29) return Number.NEGATIVE_INFINITY;
 
-  const contactCm = calculateContactPointCm(landmarks, handedness);
+  const metrics = extractBiomechanics(landmarks, handedness, options);
+  const contactCm = metrics.contactPointCm;
   if (contactCm === null) return Number.NEGATIVE_INFINITY;
 
-  const metrics = extractBiomechanics(landmarks, handedness);
   const wristIdx =
     handedness === 'right' ? POSE_LANDMARK.RIGHT_WRIST : POSE_LANDMARK.LEFT_WRIST;
 
   let swingVelocityBonus = 0;
   if (prevLandmarks && prevLandmarks[wristIdx] && landmarks[wristIdx]) {
-    const dx = landmarks[wristIdx].x - prevLandmarks[wristIdx].x;
+    const aspect = options.aspectRatio && options.aspectRatio > 0 ? options.aspectRatio : 1;
+    const dx = (landmarks[wristIdx].x - prevLandmarks[wristIdx].x) * aspect;
     const dy = landmarks[wristIdx].y - prevLandmarks[wristIdx].y;
     swingVelocityBonus = Math.min(18, Math.hypot(dx, dy) * 140);
   }
@@ -91,7 +89,7 @@ export function findPeakContactTimestamp(samples: ContactSample[]): number | nul
   return best ? Number(best.timeSec.toFixed(3)) : null;
 }
 
-function seekVideoOnce(video: HTMLVideoElement, targetSec: number): Promise<void> {
+export function seekVideoOnce(video: HTMLVideoElement, targetSec: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - targetSec) < 0.005) {
       resolve();
@@ -163,8 +161,12 @@ export async function detectPeakContactInVideo({
   for (let i = 0; i <= steps; i++) {
     const t = start + ((end - start) * i) / steps;
     await seekVideoOnce(video, t);
-    const lm = poseEngine.detectFromVideo(video, roi);
-    const score = scoreContactFrame(lm, prevLandmarks, handedness);
+    const pose = poseEngine.detectPoseFromVideo(video, roi);
+    const lm = pose?.landmarks ?? null;
+    const score = scoreContactFrame(lm, prevLandmarks, handedness, {
+      worldLandmarks: pose?.worldLandmarks ?? null,
+      aspectRatio: pose?.aspectRatio ?? null,
+    });
     samples.push({ timeSec: t, score });
     prevLandmarks = lm;
   }
