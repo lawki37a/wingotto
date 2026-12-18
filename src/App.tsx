@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Film, Keyboard, Loader2 } from 'lucide-react';
+import { Camera, Check, Film, Hand, Keyboard, Loader2 } from 'lucide-react';
 import type {
   ABLoopState,
   Handedness,
@@ -25,6 +25,12 @@ import {
   stepFrame,
 } from './utils/timeSync';
 import { ComparisonDeltaBar } from './components/ComparisonDeltaBar';
+import { GripCheckDialog } from './components/GripCheckDialog';
+import { MovementPanel } from './components/MovementPanel';
+import { PhasePanel } from './components/PhasePanel';
+import { analyzeMovement, compareMovement, type MovementSummary } from './utils/movement';
+import { scanMovement } from './utils/movementScanner';
+import { EMPTY_PHASE_MARKS, type PhaseId, type PhaseMarks } from './utils/strokePhases';
 import { MasterTransportBar } from './components/MasterTransportBar';
 import { OfflineReadyBadge } from './components/OfflineReadyBadge';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -84,6 +90,12 @@ export default function App() {
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [snapshotStatus, setSnapshotStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showGripCheck, setShowGripCheck] = useState(false);
+  const [myPhases, setMyPhases] = useState<PhaseMarks>(EMPTY_PHASE_MARKS);
+  const [proPhases, setProPhases] = useState<PhaseMarks>(EMPTY_PHASE_MARKS);
+  const [isAnalyzingMovement, setIsAnalyzingMovement] = useState(false);
+  const [myMovement, setMyMovement] = useState<MovementSummary | null>(null);
+  const [proMovement, setProMovement] = useState<MovementSummary | null>(null);
 
   // Refs for RAF loop & keyboard handlers so they never read stale state
   const mySlotRef = useRef(mySlot);
@@ -235,6 +247,8 @@ export default function App() {
 
       const setSlot = slot === 'my' ? setMySlot : setProSlot;
       smoothingRef.current[slot] = null;
+      (slot === 'my' ? setMyPhases : setProPhases)(EMPTY_PHASE_MARKS);
+      (slot === 'my' ? setMyMovement : setProMovement)(null);
       setSlot((prev) => {
         if (prev.videoUrl) URL.revokeObjectURL(prev.videoUrl);
         return {
@@ -301,6 +315,10 @@ export default function App() {
       });
 
       setAbLoop({ enabled: false, pointA: null, pointB: null, proPointA: null });
+      setMyPhases(EMPTY_PHASE_MARKS);
+      setProPhases(EMPTY_PHASE_MARKS);
+      setMyMovement(null);
+      setProMovement(null);
     } finally {
       setIsLoadingDemo(false);
     }
@@ -496,6 +514,75 @@ export default function App() {
     [myMetrics, proMetrics]
   );
 
+  const myMetricsRef = useRef(myMetrics);
+  const proMetricsRef = useRef(proMetrics);
+  myMetricsRef.current = myMetrics;
+  proMetricsRef.current = proMetrics;
+
+  const handleMarkPhase = useCallback((slot: PlayerSlot, phase: PhaseId) => {
+    const video = slot === 'my' ? myVideoRef.current : proVideoRef.current;
+    const state = slot === 'my' ? mySlotRef.current : proSlotRef.current;
+    const metrics = slot === 'my' ? myMetricsRef.current : proMetricsRef.current;
+    const timeSec = video?.currentTime ?? state.currentTime;
+    (slot === 'my' ? setMyPhases : setProPhases)((prev) => ({
+      ...prev,
+      [phase]: { timeSec, metrics },
+    }));
+  }, []);
+
+  const handleClearPhase = useCallback((slot: PlayerSlot, phase: PhaseId) => {
+    (slot === 'my' ? setMyPhases : setProPhases)((prev) => ({ ...prev, [phase]: null }));
+  }, []);
+
+  const myPhasesRef = useRef(myPhases);
+  const proPhasesRef = useRef(proPhases);
+  myPhasesRef.current = myPhases;
+  proPhasesRef.current = proPhases;
+
+  const handleJumpToPhase = useCallback(
+    (phase: PhaseId) => {
+      pauseAll();
+      const my = myPhasesRef.current[phase];
+      const pro = proPhasesRef.current[phase];
+      if (my) seekSlot('my', my.timeSec);
+      if (pro) seekSlot('pro', pro.timeSec);
+    },
+    [pauseAll, seekSlot]
+  );
+
+  const handleAnalyzeMovement = useCallback(async () => {
+    if (isAnalyzingMovement) return;
+    pauseAll();
+    setIsAnalyzingMovement(true);
+    try {
+      const run = async (slot: PlayerSlot) => {
+        const state = slot === 'my' ? mySlotRef.current : proSlotRef.current;
+        if (!state.videoUrl) return null;
+        const video = slot === 'my' ? myVideoRef.current : proVideoRef.current;
+        const samples = await scanMovement({
+          video,
+          slot,
+          isDemo: state.isDemo,
+          duration: state.duration,
+          currentTime: video?.currentTime ?? state.currentTime,
+          roi: state.roi,
+          abLoop: slot === 'my' ? abLoopRef.current : undefined,
+        });
+        smoothingRef.current[slot] = null;
+        return analyzeMovement(samples, slot === 'my' ? myHandedness : proHandedness);
+      };
+      setMyMovement(await run('my'));
+      setProMovement(await run('pro'));
+    } finally {
+      setIsAnalyzingMovement(false);
+    }
+  }, [isAnalyzingMovement, pauseAll, myHandedness, proHandedness]);
+
+  const movementCues = useMemo(
+    () => (myMovement && proMovement ? compareMovement(myMovement, proMovement) : []),
+    [myMovement, proMovement]
+  );
+
   const handleAutoSyncContact = useCallback(async () => {
     if (isAutoSyncing) return;
     pauseAll();
@@ -581,7 +668,7 @@ export default function App() {
       ) {
         return;
       }
-      if (showShortcuts) return;
+      if (showShortcuts || showGripCheck) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -627,6 +714,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showShortcuts,
+    showGripCheck,
     handleTogglePlay,
     handleSyncedStep,
     handleNudgeSlotSeconds,
@@ -675,6 +763,15 @@ export default function App() {
             <span>Shortcuts</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowGripCheck(true)}
+            className="hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Hand className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Grip Check</span>
+          </button>
+
           <PWAInstallButton />
         </nav>
 
@@ -719,6 +816,15 @@ export default function App() {
               <Film className="w-3.5 h-3.5 text-[#C6F135]" aria-hidden="true" />
             )}
             <span>{isLoadingDemo ? 'Preparing Sample...' : 'Load Sample Match'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowGripCheck(true)}
+            className="min-h-[40px] px-3 rounded-lg bg-[#121824] border border-[#1F2937] text-[#E2E8F0] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Hand className="w-3.5 h-3.5 text-[#C6F135]" aria-hidden="true" />
+            <span>Grip Check</span>
           </button>
 
           <PWAInstallButton />
@@ -853,6 +959,25 @@ export default function App() {
           }
         />
 
+        <PhasePanel
+          myMarks={myPhases}
+          proMarks={proPhases}
+          hasMy={!!mySlot.videoUrl}
+          hasPro={!!proSlot.videoUrl}
+          onMark={handleMarkPhase}
+          onClear={handleClearPhase}
+          onJump={handleJumpToPhase}
+        />
+
+        <MovementPanel
+          hasAnyVideo={hasAnyVideo}
+          isAnalyzing={isAnalyzingMovement}
+          my={myMovement}
+          pro={proMovement}
+          cues={movementCues}
+          onAnalyze={handleAnalyzeMovement}
+        />
+
         {/* Quiet Inline Contextual Footer / Model Notice */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-xs text-[#64748B]">
           <div className="flex flex-wrap items-center gap-2">
@@ -885,6 +1010,11 @@ export default function App() {
       </main>
 
       <ShortcutsDialog open={showShortcuts} onClose={() => setShowShortcuts(false)} />
+      <GripCheckDialog
+        open={showGripCheck}
+        handedness={myHandedness}
+        onClose={() => setShowGripCheck(false)}
+      />
       <OfflineIndicator />
     </div>
   );

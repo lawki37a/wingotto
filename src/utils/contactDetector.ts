@@ -89,7 +89,7 @@ export function findPeakContactTimestamp(samples: ContactSample[]): number | nul
   return best ? Number(best.timeSec.toFixed(3)) : null;
 }
 
-function seekVideoOnce(video: HTMLVideoElement, targetSec: number): Promise<void> {
+export function seekVideoOnce(video: HTMLVideoElement, targetSec: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - targetSec) < 0.005) {
       resolve();
