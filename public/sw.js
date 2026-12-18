@@ -1,9 +1,9 @@
-const APP_CACHE = 'wingotto-shell-v3';
-const ML_CACHE = 'wingotto-ml-v3';
+const APP_CACHE = 'wingotto-shell-v4';
+const ML_CACHE = 'wingotto-ml-v4';
 const VALID_CACHES = [APP_CACHE, ML_CACHE];
 
 const POSE_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
 const SHELL_RELATIVE_PATHS = [
   './',

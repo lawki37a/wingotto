@@ -12,6 +12,12 @@ function getLocalWasmPath(): string {
 
 const MAX_INFERENCE_DIM = 512;
 
+export interface DetectedPose {
+  landmarks: NormalizedLandmark[];
+  worldLandmarks: NormalizedLandmark[] | null;
+  aspectRatio: number;
+}
+
 class PadelPoseEngine {
   private landmarker: PoseLandmarker | null = null;
   private initPromise: Promise<PoseLandmarker | null> | null = null;
@@ -95,6 +101,14 @@ class PadelPoseEngine {
     video: HTMLVideoElement,
     roi: RoiBox | null
   ): NormalizedLandmark[] | null {
+    return this.detectPoseFromVideo(video, roi)?.landmarks ?? null;
+  }
+
+  /**
+   * Like detectFromVideo, but also returns MediaPipe's 3D world landmarks (metres, hip-centred)
+   * and the frame aspect ratio, which give camera-independent joint angles.
+   */
+  detectPoseFromVideo(video: HTMLVideoElement, roi: RoiBox | null): DetectedPose | null {
     if (!this.landmarker) return null;
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
       return null;
@@ -137,7 +151,22 @@ class PadelPoseEngine {
         visibility: pt.visibility,
       }));
 
-      return mapCroppedLandmarksToFullFrame(normalized, roi);
+      const world = result.worldLandmarks?.[0];
+      const worldLandmarks: NormalizedLandmark[] | null =
+        world && world.length > 0
+          ? world.map((pt, i) => ({
+              x: pt.x,
+              y: pt.y,
+              z: pt.z,
+              visibility: pt.visibility ?? pose[i]?.visibility,
+            }))
+          : null;
+
+      return {
+        landmarks: mapCroppedLandmarksToFullFrame(normalized, roi),
+        worldLandmarks,
+        aspectRatio: vw / vh,
+      };
     } catch {
       return null;
     }

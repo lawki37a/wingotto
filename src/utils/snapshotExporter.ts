@@ -26,7 +26,8 @@ export interface SnapshotExportParams {
   myRoi: RoiBox | null;
   proRoi: RoiBox | null;
   cues: CoachingCue[];
-  handedness: Handedness;
+  myHandedness: Handedness;
+  proHandedness: Handedness;
   speed: PlaybackSpeed;
   showSkeleton: boolean;
 }
@@ -59,7 +60,8 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
   ctx.font = '700 32px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
   ctx.fillText('PADEL MOVEMENT COMPARE', 36, 48);
 
-  const metaText = `${params.handedness === 'right' ? 'Right-Handed' : 'Left-Handed'}  ·  Speed ${params.speed}x  ·  Skeleton ${params.showSkeleton ? 'On' : 'Off'}  ·  ${new Date().toLocaleDateString()}`;
+  const handLabel = (h: Handedness) => (h === 'right' ? 'Right' : 'Left');
+  const metaText = `You ${handLabel(params.myHandedness)}-Handed  ·  Pro ${handLabel(params.proHandedness)}-Handed  ·  Speed ${params.speed}x  ·  Skeleton ${params.showSkeleton ? 'On' : 'Off'}  ·  ${new Date().toLocaleDateString()}`;
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 16px "Plus Jakarta Sans", sans-serif';
   const metaW = ctx.measureText(metaText).width;
@@ -143,7 +145,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
         rect: drawRect,
         landmarks,
         metrics,
-        handedness: params.handedness,
+        handedness: slot === 'my' ? params.myHandedness : params.proHandedness,
         accentColor: accent,
         showSkeleton: params.showSkeleton,
         roi,
@@ -164,7 +166,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
         rect: drawRect,
         landmarks,
         metrics,
-        handedness: params.handedness,
+        handedness: slot === 'my' ? params.myHandedness : params.proHandedness,
         accentColor: accent,
         showSkeleton: params.showSkeleton,
         roi,

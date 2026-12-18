@@ -16,6 +16,7 @@ import {
 import { detectPeakContactInVideo } from './utils/contactDetector';
 import { generateDemoVideoBlobUrl, getDemoPoseForTime } from './utils/demoClips';
 import { poseEngine } from './utils/poseEngine';
+import { smoothPose, type SmoothingState } from './utils/poseSmoothing';
 import { exportComparisonSnapshot } from './utils/snapshotExporter';
 import {
   clampTime,
@@ -38,6 +39,10 @@ interface SlotMediaState {
   duration: number;
   roi: RoiBox | null;
   landmarks: NormalizedLandmark[] | null;
+  /** 3D world landmarks (metres) from MediaPipe; null for demo clips */
+  worldLandmarks: NormalizedLandmark[] | null;
+  /** Video width / height, used to correct 2D measurements */
+  aspectRatio: number | null;
 }
 
 const INITIAL_SLOT: SlotMediaState = {
@@ -48,6 +53,8 @@ const INITIAL_SLOT: SlotMediaState = {
   duration: 0,
   roi: null,
   landmarks: null,
+  worldLandmarks: null,
+  aspectRatio: null,
 };
 
 export default function App() {
@@ -59,7 +66,9 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(0.5);
-  const [handedness, setHandedness] = useState<Handedness>('right');
+  const [myHandedness, setMyHandedness] = useState<Handedness>('right');
+  const [proHandedness, setProHandedness] = useState<Handedness>('right');
+  const smoothingRef = useRef<Record<PlayerSlot, SmoothingState | null>>({ my: null, pro: null });
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [selectingRoiSlot, setSelectingRoiSlot] = useState<PlayerSlot | null>(null);
 
@@ -115,7 +124,6 @@ export default function App() {
     const setSlot = slot === 'my' ? setMySlot : setProSlot;
 
     if (!video || !state.videoUrl) return;
-    if (!showSkeletonRef.current) return;
 
     const activeRoi = roiOverride !== undefined ? roiOverride : state.roi;
 
@@ -125,17 +133,29 @@ export default function App() {
       return;
     }
 
-    const detected = poseEngine.detectFromVideo(video, activeRoi);
+    const detected = poseEngine.detectPoseFromVideo(video, activeRoi);
     if (detected !== null) {
-      setSlot((prev) => ({ ...prev, landmarks: detected }));
+      const smoothed = smoothPose(
+        smoothingRef.current[slot],
+        video.currentTime,
+        detected.landmarks,
+        detected.worldLandmarks
+      );
+      smoothingRef.current[slot] = smoothed;
+      setSlot((prev) => ({
+        ...prev,
+        landmarks: smoothed.landmarks,
+        worldLandmarks: smoothed.worldLandmarks,
+        aspectRatio: detected.aspectRatio,
+      }));
     }
   }, []);
 
-  // Ensure MediaPipe model is loaded whenever a real user video is loaded and skeleton is on
+  // Ensure MediaPipe model is loaded whenever a real user video is loaded (metrics need it even with the skeleton hidden)
   useEffect(() => {
     const hasRealVideo =
       (mySlot.videoUrl && !mySlot.isDemo) || (proSlot.videoUrl && !proSlot.isDemo);
-    if (hasRealVideo && showSkeleton && poseStatus === 'idle') {
+    if (hasRealVideo && poseStatus === 'idle') {
       poseEngine.ensureLoaded().then((ready) => {
         if (ready) {
           runPoseForSlot('my');
@@ -143,7 +163,7 @@ export default function App() {
         }
       });
     }
-  }, [mySlot.videoUrl, mySlot.isDemo, proSlot.videoUrl, proSlot.isDemo, showSkeleton, poseStatus, runPoseForSlot]);
+  }, [mySlot.videoUrl, mySlot.isDemo, proSlot.videoUrl, proSlot.isDemo, poseStatus, runPoseForSlot]);
 
   // Trigger immediate pose refresh when skeleton is toggled back on
   useEffect(() => {
@@ -192,7 +212,7 @@ export default function App() {
       }
 
       // Throttle pose inference to ~18fps during live playback for smooth mobile/laptop framerate
-      if (showSkeletonRef.current && now - lastPoseMs >= 55) {
+      if (now - lastPoseMs >= 55) {
         lastPoseMs = now;
         runPoseForSlot('my');
         runPoseForSlot('pro');
@@ -214,6 +234,7 @@ export default function App() {
       setSelectingRoiSlot((prev) => (prev === slot ? null : prev));
 
       const setSlot = slot === 'my' ? setMySlot : setProSlot;
+      smoothingRef.current[slot] = null;
       setSlot((prev) => {
         if (prev.videoUrl) URL.revokeObjectURL(prev.videoUrl);
         return {
@@ -224,6 +245,8 @@ export default function App() {
           duration: 0,
           roi: null,
           landmarks: null,
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
@@ -257,6 +280,8 @@ export default function App() {
           duration: 3.0,
           roi: null,
           landmarks: getDemoPoseForTime('my', 0, null),
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
@@ -270,6 +295,8 @@ export default function App() {
           duration: 3.0,
           roi: null,
           landmarks: getDemoPoseForTime('pro', 0, null),
+          worldLandmarks: null,
+          aspectRatio: null,
         };
       });
 
@@ -439,6 +466,7 @@ export default function App() {
   const handleCommitRoi = useCallback(
     (slot: PlayerSlot, roi: RoiBox | null) => {
       const setSlot = slot === 'my' ? setMySlot : setProSlot;
+      smoothingRef.current[slot] = null;
       setSlot((prev) => ({ ...prev, roi }));
       setSelectingRoiSlot(null);
       requestAnimationFrame(() => runPoseForSlot(slot, roi));
@@ -448,12 +476,20 @@ export default function App() {
 
   // Compute live biomechanical metrics & 3 plain-language coaching cues
   const myMetrics = useMemo(
-    () => extractBiomechanics(mySlot.landmarks, handedness),
-    [mySlot.landmarks, handedness]
+    () =>
+      extractBiomechanics(mySlot.landmarks, myHandedness, {
+        worldLandmarks: mySlot.worldLandmarks,
+        aspectRatio: mySlot.aspectRatio,
+      }),
+    [mySlot.landmarks, mySlot.worldLandmarks, mySlot.aspectRatio, myHandedness]
   );
   const proMetrics = useMemo(
-    () => extractBiomechanics(proSlot.landmarks, handedness),
-    [proSlot.landmarks, handedness]
+    () =>
+      extractBiomechanics(proSlot.landmarks, proHandedness, {
+        worldLandmarks: proSlot.worldLandmarks,
+        aspectRatio: proSlot.aspectRatio,
+      }),
+    [proSlot.landmarks, proSlot.worldLandmarks, proSlot.aspectRatio, proHandedness]
   );
   const coachingCues = useMemo(
     () => generateCoachingCues(myMetrics, proMetrics),
@@ -478,7 +514,7 @@ export default function App() {
             duration: mySlotRef.current.duration,
             currentTime: myVideoRef.current?.currentTime ?? mySlotRef.current.currentTime,
             roi: mySlotRef.current.roi,
-            handedness,
+            handedness: myHandedness,
             abLoop: abLoopRef.current,
           })
         : null;
@@ -491,7 +527,7 @@ export default function App() {
             duration: proSlotRef.current.duration,
             currentTime: proVideoRef.current?.currentTime ?? proSlotRef.current.currentTime,
             roi: proSlotRef.current.roi,
-            handedness,
+            handedness: proHandedness,
           })
         : null;
 
@@ -500,7 +536,7 @@ export default function App() {
     } finally {
       setIsAutoSyncing(false);
     }
-  }, [isAutoSyncing, pauseAll, handedness, seekSlot]);
+  }, [isAutoSyncing, pauseAll, myHandedness, proHandedness, seekSlot]);
 
   const handleSaveSnapshot = useCallback(async () => {
     if (snapshotStatus === 'saving') return;
@@ -521,7 +557,8 @@ export default function App() {
       myRoi: mySlotRef.current.roi,
       proRoi: proSlotRef.current.roi,
       cues: coachingCues,
-      handedness,
+      myHandedness,
+      proHandedness,
       speed,
       showSkeleton,
     });
@@ -529,7 +566,7 @@ export default function App() {
     if (ok) {
       setTimeout(() => setSnapshotStatus('idle'), 2200);
     }
-  }, [snapshotStatus, myMetrics, proMetrics, coachingCues, handedness, speed, showSkeleton]);
+  }, [snapshotStatus, myMetrics, proMetrics, coachingCues, myHandedness, proHandedness, speed, showSkeleton]);
 
   // Laptop keyboard shortcuts
   useEffect(() => {
@@ -701,7 +738,7 @@ export default function App() {
             duration={mySlot.duration}
             landmarks={mySlot.landmarks}
             metrics={myMetrics}
-            handedness={handedness}
+            handedness={myHandedness}
             showSkeleton={showSkeleton}
             roi={mySlot.roi}
             isSelectingRoi={selectingRoiSlot === 'my'}
@@ -750,7 +787,7 @@ export default function App() {
             duration={proSlot.duration}
             landmarks={proSlot.landmarks}
             metrics={proMetrics}
-            handedness={handedness}
+            handedness={proHandedness}
             showSkeleton={showSkeleton}
             roi={proSlot.roi}
             isSelectingRoi={selectingRoiSlot === 'pro'}
@@ -796,14 +833,17 @@ export default function App() {
           isPlaying={isPlaying}
           isAutoSyncing={isAutoSyncing}
           speed={speed}
-          handedness={handedness}
+          myHandedness={myHandedness}
+          proHandedness={proHandedness}
           showSkeleton={showSkeleton}
           abLoop={abLoop}
           onTogglePlay={handleTogglePlay}
           onSyncedStep={handleSyncedStep}
           onAutoSyncContact={handleAutoSyncContact}
           onChangeSpeed={setSpeed}
-          onChangeHandedness={setHandedness}
+          onChangeHandedness={(slot, hand) =>
+            slot === 'my' ? setMyHandedness(hand) : setProHandedness(hand)
+          }
           onToggleSkeleton={() => setShowSkeleton((v) => !v)}
           onSetPointA={handleSetPointA}
           onSetPointB={handleSetPointB}

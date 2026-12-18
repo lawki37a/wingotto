@@ -11,7 +11,7 @@ import {
   Target,
   X,
 } from 'lucide-react';
-import type { ABLoopState, Handedness, PlaybackSpeed } from '../types/padel';
+import type { ABLoopState, Handedness, PlaybackSpeed, PlayerSlot } from '../types/padel';
 import { formatTimestamp } from '../utils/timeSync';
 
 interface MasterTransportBarProps {
@@ -19,14 +19,15 @@ interface MasterTransportBarProps {
   isPlaying: boolean;
   isAutoSyncing: boolean;
   speed: PlaybackSpeed;
-  handedness: Handedness;
+  myHandedness: Handedness;
+  proHandedness: Handedness;
   showSkeleton: boolean;
   abLoop: ABLoopState;
   onTogglePlay: () => void;
   onSyncedStep: (frames: number) => void;
   onAutoSyncContact: () => void;
   onChangeSpeed: (speed: PlaybackSpeed) => void;
-  onChangeHandedness: (hand: Handedness) => void;
+  onChangeHandedness: (slot: PlayerSlot, hand: Handedness) => void;
   onToggleSkeleton: () => void;
   onSetPointA: () => void;
   onSetPointB: () => void;
@@ -41,7 +42,8 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
   isPlaying,
   isAutoSyncing,
   speed,
-  handedness,
+  myHandedness,
+  proHandedness,
   showSkeleton,
   abLoop,
   onTogglePlay,
@@ -211,36 +213,35 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
 
       {/* Handedness & Skeleton Controls */}
       <div className="flex flex-wrap items-center gap-2">
-        <div
-          role="group"
-          aria-label="Player handedness"
-          className="flex items-center p-1 rounded-lg bg-[#0B0F17] border border-[#1F2937]"
-        >
-          <button
-            type="button"
-            onClick={() => onChangeHandedness('right')}
-            aria-pressed={handedness === 'right'}
-            className={`min-h-[36px] px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              handedness === 'right'
-                ? 'bg-[#222D42] text-[#F3F5F8]'
-                : 'text-[#94A3B8] hover:text-[#F3F5F8]'
-            }`}
+        {([
+          ['my', 'You', myHandedness],
+          ['pro', 'Pro', proHandedness],
+        ] as const).map(([slot, label, hand]) => (
+          <div
+            key={slot}
+            role="group"
+            aria-label={`${label} racket hand`}
+            className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-[#1F2937]"
           >
-            Right-Hand
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeHandedness('left')}
-            aria-pressed={handedness === 'left'}
-            className={`min-h-[36px] px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              handedness === 'left'
-                ? 'bg-[#222D42] text-[#F3F5F8]'
-                : 'text-[#94A3B8] hover:text-[#F3F5F8]'
-            }`}
-          >
-            Left-Hand
-          </button>
-        </div>
+            <span className="pl-1.5 pr-0.5 text-[11px] font-medium text-[#94A3B8]">{label}</span>
+            {(['right', 'left'] as const).map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => onChangeHandedness(slot, h)}
+                aria-pressed={hand === h}
+                aria-label={`${label} ${h}-handed`}
+                className={`min-h-[36px] px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  hand === h
+                    ? 'bg-[#222D42] text-[#F3F5F8]'
+                    : 'text-[#94A3B8] hover:text-[#F3F5F8]'
+                }`}
+              >
+                {h === 'right' ? 'Right' : 'Left'}
+              </button>
+            ))}
+          </div>
+        ))}
 
         <button
           type="button"
