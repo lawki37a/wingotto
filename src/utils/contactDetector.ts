@@ -49,7 +49,7 @@ export function scoreContactFrame(
   landmarks: NormalizedLandmark[] | null,
   prevLandmarks: NormalizedLandmark[] | null,
   handedness: Handedness,
-  options: ExtractOptions = {}
+  options: ExtractOptions & { contactStyle?: 'volley' | 'overhead' } = {}
 ): number {
   if (!landmarks || landmarks.length < 29) return Number.NEGATIVE_INFINITY;
 
@@ -72,7 +72,23 @@ export function scoreContactFrame(
   const stanceBonus =
     metrics.kneeBend !== null ? Math.max(0, (175 - metrics.kneeBend) * 0.12) : 0;
 
-  return contactCm * 1.35 + swingVelocityBonus + stanceBonus;
+  // Overheads (bandeja, víbora, smash) are hit high: reward the wrist rising above the shoulders
+  let heightBonus = 0;
+  if (options.contactStyle === 'overhead') {
+    const ls = landmarks[POSE_LANDMARK.LEFT_SHOULDER];
+    const rs = landmarks[POSE_LANDMARK.RIGHT_SHOULDER];
+    const lh = landmarks[POSE_LANDMARK.LEFT_HIP];
+    const rh = landmarks[POSE_LANDMARK.RIGHT_HIP];
+    const wrist = landmarks[wristIdx];
+    if (ls && rs && wrist) {
+      const shoulderY = (ls.y + rs.y) / 2;
+      const torso = lh && rh ? Math.abs((lh.y + rh.y) / 2 - shoulderY) : 0;
+      const scale = Math.max(torso, 0.05);
+      heightBonus = Math.max(-20, Math.min(60, ((shoulderY - wrist.y) / scale) * 40));
+    }
+  }
+
+  return contactCm * 1.35 + swingVelocityBonus + stanceBonus + heightBonus;
 }
 
 /**
@@ -117,6 +133,8 @@ export interface DetectPeakContactParams {
   roi: RoiBox | null;
   handedness: Handedness;
   abLoop?: Pick<ABLoopState, 'pointA' | 'pointB'>;
+  /** Overhead strokes are scored on wrist height as well as reach */
+  contactStyle?: 'volley' | 'overhead';
 }
 
 /**
@@ -131,6 +149,7 @@ export async function detectPeakContactInVideo({
   roi,
   handedness,
   abLoop,
+  contactStyle = 'volley',
 }: DetectPeakContactParams): Promise<number | null> {
   const effectiveDuration =
     video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
@@ -146,7 +165,7 @@ export async function detectPeakContactInVideo({
     for (let i = 0; i <= steps; i++) {
       const t = start + ((end - start) * i) / steps;
       const lm = getDemoPoseForTime(slot, t, roi);
-      const score = scoreContactFrame(lm, prevLandmarks, handedness);
+      const score = scoreContactFrame(lm, prevLandmarks, handedness, { contactStyle });
       samples.push({ timeSec: t, score });
       prevLandmarks = lm;
     }
@@ -166,6 +185,7 @@ export async function detectPeakContactInVideo({
     const score = scoreContactFrame(lm, prevLandmarks, handedness, {
       worldLandmarks: pose?.worldLandmarks ?? null,
       aspectRatio: pose?.aspectRatio ?? null,
+      contactStyle,
     });
     samples.push({ timeSec: t, score });
     prevLandmarks = lm;
