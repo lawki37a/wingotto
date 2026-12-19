@@ -1,4 +1,4 @@
-const APP_CACHE = 'wingotto-shell-v4';
+const APP_CACHE = 'wingotto-shell-v5';
 const ML_CACHE = 'wingotto-ml-v4';
 const VALID_CACHES = [APP_CACHE, ML_CACHE];
 
@@ -136,7 +136,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => !VALID_CACHES.includes(k)).map((k) => caches.delete(k)))
+        Promise.all(keys.filter((k) => /^wingotto-(shell|ml)-v[0-9]+$/.test(k) && !VALID_CACHES.includes(k)).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
       .then(() => warmMediaPipeCache())

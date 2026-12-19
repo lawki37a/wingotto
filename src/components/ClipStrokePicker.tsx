@@ -102,7 +102,7 @@ export const ClipStrokePicker: React.FC<ClipStrokePickerProps> = ({
                 aria-checked={active}
                 data-testid={`stroke-${s.id}`}
                 onClick={() => onChangeStroke(s.id)}
-                className={`min-h-[40px] px-3.5 rounded-full text-sm font-semibold border transition-colors cursor-pointer ${
+                className={`min-h-[42px] px-3 rounded-full text-sm font-semibold border transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#C6F135] text-[#0B0F17] border-[#C6F135]'
                     : 'bg-[#0E1420] text-[#E2E8F0] border-[#263245] hover:bg-[#182030]'
@@ -126,15 +126,15 @@ export const ClipStrokePicker: React.FC<ClipStrokePickerProps> = ({
 
       <FilePick
         testId="pick-pro-clip"
-        label={proIsSaved && proFileName ? 'Pro-Referenz (gemerkt)' : 'Pro-Referenz'}
+        label={proIsSaved && proFileName ? 'Vergleich (gespeichert)' : 'Vergleich (optional)'}
         fileName={proFileName}
         hint={
           isLoadingPro ? (
             <span className="inline-flex items-center gap-1.5">
-              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> Lade gemerkten Pro-Clip…
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> Lade Vergleich …
             </span>
           ) : (
-            'Einmal pro Schlagart wählen, danach automatisch'
+            'Eigener guter Ball oder Vorbild'
           )
         }
         onSelect={onSelectProFile}

@@ -58,10 +58,11 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
 
   ctx.fillStyle = '#F3F5F8';
   ctx.font = '700 32px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('PADEL MOVEMENT COMPARE', 36, 48);
+  ctx.fillText('WINGOTTO · BALLKONTAKT', 36, 48);
 
-  const handLabel = (h: Handedness) => (h === 'right' ? 'Right' : 'Left');
-  const metaText = `You ${handLabel(params.myHandedness)}-Handed  ·  Pro ${handLabel(params.proHandedness)}-Handed  ·  Speed ${params.speed}x  ·  Skeleton ${params.showSkeleton ? 'On' : 'Off'}  ·  ${new Date().toLocaleDateString()}`;
+  const handLabel = (h: Handedness) => (h === 'right' ? 'rechts' : 'links');
+  const reference = params.proVideo ? ' · Vergleich ' + handLabel(params.proHandedness) : '';
+  const metaText = 'Schlaghand ' + handLabel(params.myHandedness) + reference + ' · ' + new Date().toLocaleDateString('de-DE');
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 16px "Plus Jakarta Sans", sans-serif';
   const metaW = ctx.measureText(metaText).width;
@@ -70,7 +71,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
   // Video panels layout
   const pad = 32;
   const gap = 24;
-  const panelW = (width - pad * 2 - gap) / 2;
+  const panelW = params.proVideo ? (width - pad * 2 - gap) / 2 : width - pad * 2;
   const panelTop = 100;
   const panelHeaderH = 48;
   const frameH = 660;
@@ -188,17 +189,17 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
     ctx.fillRect(fx, myY, fw, 1);
 
     const metricItems = [
-      { label: 'Knee Bend', val: metrics.kneeBend !== null ? `${metrics.kneeBend}°` : '--' },
+      { label: 'Kniewinkel', val: metrics.kneeBend !== null ? `${metrics.kneeBend}°` : '--' },
       {
-        label: 'Racket Elbow',
+        label: 'Ellbogen',
         val: metrics.racketElbowAngle !== null ? `${metrics.racketElbowAngle}°` : '--',
       },
       {
-        label: 'Racket Face',
-        val: metrics.racketOrientation ?? '--',
+        label: 'Schulterneigung',
+        val: metrics.shoulderTilt===null?'–':metrics.shoulderTilt+'°',
       },
       {
-        label: 'Contact Point',
+        label: 'Handgelenk vor Schulter ≈',
         val:
           metrics.contactPointCm !== null
             ? `${metrics.contactPointCm >= 0 ? '+' : ''}${metrics.contactPointCm} cm`
@@ -221,7 +222,7 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
   drawPanel(
     'my',
     pad,
-    'MY VIDEO',
+    'MEIN CLIP',
     params.myFileName,
     params.myIsDemo,
     params.myTime,
@@ -232,10 +233,10 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
     params.myRoi
   );
 
-  drawPanel(
+  if (params.proVideo) drawPanel(
     'pro',
     pad + panelW + gap,
-    'PRO REFERENCE (CHINGOTTO)',
+    'VERGLEICH',
     params.proFileName,
     params.proIsDemo,
     params.proTime,
@@ -256,9 +257,9 @@ export async function exportComparisonSnapshot(params: SnapshotExportParams): Pr
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('AUTOMATIC COACHING CUES VS. CHINGOTTO', pad + 24, footerY + 32);
+  ctx.fillText('DEIN TRAININGSFOKUS', pad + 24, footerY + 32);
 
-  const dColW = (width - pad * 2 - 48) / 3;
+  const dColW = (width - pad * 2 - 48) / Math.max(1, params.cues.length);
 
   params.cues.slice(0, 3).forEach((cue, idx) => {
     const dx = pad + 24 + idx * dColW;

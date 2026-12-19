@@ -77,8 +77,7 @@ function stanceWidth(sample: MovementSample): number | null {
   const la = src[POSE_LANDMARK.LEFT_ANKLE];
   const ra = src[POSE_LANDMARK.RIGHT_ANKLE];
   const imageVis = sample.landmarks;
-  const ok = (i: number, p: NormalizedLandmark | undefined) =>
-    !!p && vis(imageVis?.[i] ?? p);
+  const ok = (i: number, p: NormalizedLandmark | undefined) => !!p && vis(imageVis?.[i] ?? p);
   if (
     !ok(POSE_LANDMARK.LEFT_SHOULDER, ls) ||
     !ok(POSE_LANDMARK.RIGHT_SHOULDER, rs) ||
@@ -102,11 +101,7 @@ function stanceWidth(sample: MovementSample): number | null {
  * A foot counts as lifted when it is above where it stood both just before and just after
  * (so walking toward or away from the camera, which shifts feet on screen, doesn't count).
  */
-export function detectSplitSteps(
-  frames: FramePoints[],
-  liftThreshold = 0.07,
-  windowSec = 0.3
-): number[] {
+export function detectSplitSteps(frames: FramePoints[], liftThreshold = 0.07, windowSec = 0.3): number[] {
   const events: number[] = [];
   let inHop = false;
   for (let i = 0; i < frames.length; i++) {
@@ -120,8 +115,7 @@ export function detectSplitSteps(
     const torso = median([...before, f, ...after].map((g) => g.torso));
     // Ground = lowest point on screen (largest y) each ankle reached on each side
     const lift = (key: 'leftAnkleY' | 'rightAnkleY') =>
-      (Math.min(Math.max(...before.map((g) => g[key])), Math.max(...after.map((g) => g[key]))) -
-        f[key]) /
+      (Math.min(Math.max(...before.map((g) => g[key])), Math.max(...after.map((g) => g[key]))) - f[key]) /
       torso;
     const bothUp = lift('leftAnkleY') > liftThreshold && lift('rightAnkleY') > liftThreshold;
     if (bothUp && !inHop) events.push(round(f.t, 2));
@@ -167,9 +161,7 @@ export function analyzeMovement(samples: MovementSample[], handedness: Handednes
     usableSamples: frames.length,
     avgKneeBend: knees.length ? Math.round(knees.reduce((a, b) => a + b, 0) / knees.length) : null,
     lowestKneeBend: knees.length ? Math.min(...knees) : null,
-    avgStanceWidth: stances.length
-      ? round(stances.reduce((a, b) => a + b, 0) / stances.length, 2)
-      : null,
+    avgStanceWidth: stances.length ? round(stances.reduce((a, b) => a + b, 0) / stances.length, 2) : null,
     footworkActivity,
     splitStepTimes: frames.length >= 5 ? detectSplitSteps(frames) : [],
   };
@@ -181,52 +173,44 @@ export interface MovementCue {
   tone: CueTone;
 }
 
-/**
- * Turns two movement summaries into plain-language footwork advice.
- */
+// Only describe comparable windows. Hop counts do not measure preparation timing.
 export function compareMovement(my: MovementSummary, pro: MovementSummary): MovementCue[] {
   const cues: MovementCue[] = [];
-
+  if (my.usableSamples < 5 || pro.usableSamples < 5 || !my.durationSec || !pro.durationSec) return cues;
+  if (Math.abs(my.durationSec - pro.durationSec) > 0.15) {
+    return [
+      {
+        id: 'split',
+        headline: 'Unterschiedliche Zeitfenster. Vergleiche das Bild beim gegnerischen Kontakt.',
+        tone: 'neutral',
+      },
+    ];
+  }
   if (my.avgKneeBend !== null && pro.avgKneeBend !== null) {
     const d = my.avgKneeBend - pro.avgKneeBend;
-    cues.push(
-      d > 8
-        ? { id: 'height', headline: `You play ${d}° taller on average. Stay lower between shots`, tone: 'adjust' }
-        : { id: 'height', headline: 'Playing height matches the pro', tone: 'good' }
-    );
+    cues.push({ id: 'height', headline: 'Mittlerer Kniewinkel · Differenz ' + d + '°', tone: 'neutral' });
   }
-
-  if (my.avgStanceWidth !== null && pro.avgStanceWidth !== null) {
-    const ratio = my.avgStanceWidth / pro.avgStanceWidth;
-    cues.push(
-      ratio < 0.8
-        ? { id: 'stance', headline: 'Feet closer together than the pro. Widen your base for balance', tone: 'adjust' }
-        : ratio > 1.3
-          ? { id: 'stance', headline: 'Stance wider than the pro. It can slow your first step', tone: 'adjust' }
-          : { id: 'stance', headline: 'Stance width matches the pro', tone: 'good' }
-    );
-  }
-
-  if (my.footworkActivity !== null && pro.footworkActivity !== null && pro.footworkActivity > 0) {
-    const ratio = my.footworkActivity / pro.footworkActivity;
-    cues.push(
-      ratio < 0.7
-        ? { id: 'feet', headline: 'Your feet are quieter than the pro’s. Keep adjusting with small steps', tone: 'adjust' }
-        : { id: 'feet', headline: 'Footwork activity matches the pro', tone: 'good' }
-    );
-  }
-
-  if (pro.splitStepTimes.length > 0 || my.splitStepTimes.length > 0) {
-    cues.push(
-      my.splitStepTimes.length < pro.splitStepTimes.length
-        ? {
-            id: 'split',
-            headline: `Pro split-steps ${pro.splitStepTimes.length}×, you ${my.splitStepTimes.length}×. Hop as the opponent hits`,
-            tone: 'adjust',
-          }
-        : { id: 'split', headline: 'Split steps as often as the pro', tone: 'good' }
-    );
-  }
-
+  if (my.avgStanceWidth !== null && pro.avgStanceWidth !== null)
+    cues.push({
+      id: 'stance',
+      headline:
+        'Standbreite · Differenz ' + (my.avgStanceWidth - pro.avgStanceWidth).toFixed(2) + ' Schulterbreiten',
+      tone: 'neutral',
+    });
+  if (my.footworkActivity !== null && pro.footworkActivity !== null)
+    cues.push({
+      id: 'feet',
+      headline:
+        'Hüftbewegung · Differenz ' +
+        (my.footworkActivity - pro.footworkActivity).toFixed(2) +
+        ' Rumpflängen/s',
+      tone: 'neutral',
+    });
+  cues.push({
+    id: 'split',
+    headline:
+      'Prüfe deine Bereitschaft beim gegnerischen Kontakt im Video. Die Anzahl der Sprünge allein sagt darüber nichts aus.',
+    tone: 'neutral',
+  });
   return cues;
 }

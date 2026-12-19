@@ -24,15 +24,15 @@ test('readGrip names the grip from the bevel under the index knuckle', () => {
   assert.equal(readGrip(c, c, 'right'), null);
 });
 
-test('comparePhase gives phase-specific advice', () => {
+test('comparePhase reports differences without a diagnosis', () => {
   const mark = (m: Partial<typeof EMPTY_METRICS>) => ({ timeSec: 0, metrics: { ...EMPTY_METRICS, ...m } });
   assert.equal(comparePhase('ready', null, null).tone, 'neutral');
-  assert.equal(comparePhase('ready', mark({ kneeBend: 160 }), mark({ kneeBend: 135 })).tone, 'adjust');
-  assert.equal(comparePhase('ready', mark({ kneeBend: 138 }), mark({ kneeBend: 135 })).tone, 'good');
+  assert.equal(comparePhase('ready', mark({ kneeBend: 160 }), mark({ kneeBend: 135 })).tone, 'neutral');
+  assert.equal(comparePhase('ready', mark({ kneeBend: 138 }), mark({ kneeBend: 135 })).tone, 'neutral');
   const late = comparePhase('contact', mark({ contactPointCm: 5 }), mark({ contactPointCm: 35 }));
-  assert.equal(late.tone, 'adjust');
+  assert.equal(late.tone, 'neutral');
   assert.match(late.headline, /30 cm/);
-  assert.equal(comparePhase('backswing', mark({ racketElbowAngle: 150 }), mark({ racketElbowAngle: 100 })).tone, 'adjust');
+  assert.equal(comparePhase('backswing', mark({ racketElbowAngle: 150 }), mark({ racketElbowAngle: 100 })).tone, 'neutral');
 });
 
 function standingPose(t: number, hopAt: number[], hipShift = 0, feetApart = 0.06): NormalizedLandmark[] {
@@ -77,9 +77,13 @@ test('analyzeMovement finds split steps, stance width and footwork activity', ()
 
   const cues = compareMovement(me, pro);
   const byId = Object.fromEntries(cues.map((c) => [c.id, c.tone]));
-  assert.equal(byId.split, 'adjust');
-  assert.equal(byId.stance, 'adjust');
-  assert.equal(byId.feet, 'adjust');
+  assert.equal(byId.split, 'neutral');
+  assert.equal(byId.stance, 'neutral');
+  assert.equal(byId.feet, 'neutral');
+  const unequal = compareMovement({...me,durationSec:2,splitStepTimes:[1]}, {...pro,durationSec:6,splitStepTimes:[1,3,5]});
+  assert.equal(unequal.length,1);
+  assert.match(unequal[0].headline,/Zeitfenster/);
+  assert.equal(unequal[0].tone,'neutral');
 });
 
 test('walking toward the camera is not a split step', () => {

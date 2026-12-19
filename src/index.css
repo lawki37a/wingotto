@@ -98,3 +98,21 @@ input[type="range"].video-scrubber.scrubber-pro::-moz-range-thumb {
     transition-duration: 0.01ms !important;
   }
 }
+
+.tool {
+  display:inline-flex; justify-content:center; align-items:center; gap:0.35rem;
+  padding:0.45rem 0.65rem; min-height:44px; min-width:44px; font-size:0.8rem; font-weight:600;
+  color:#e2e8f0; border:1px solid #2a384c; border-radius:0.65rem;
+  background:#182130; cursor:pointer; font-variant-numeric:tabular-nums;
+}
+.tool:enabled:hover {border-color:#637489}
+.tool:disabled {opacity:0.45; cursor:default}
+.tool[aria-pressed=true] {border-color:#c6f135; color:#d5fa66; background:#20291b}
+.tool.primary {background:#c6f135; border-color:#c6f135; color:#0a1018; font-weight:750;}
+.tool.primary:enabled:hover {background:#d3fc51}
+.helper {font-size:0.82rem; line-height:1.55; color:#abbad0}
+.review-card {background:#121824; border:1px solid #233046; border-radius:1rem; padding:1rem;}
+.review-card h2 {font-size:1.12rem; font-weight:700; line-height:1.25}
+.review-card fieldset {min-width:0}
+.review-card legend {font-size:.875rem; font-weight:600; padding-bottom:.4rem}
+.review-card button:focus-visible, .tool:focus-visible {outline:2px solid #38bdf8;outline-offset:3px}

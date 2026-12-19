@@ -78,6 +78,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const [decodeError,setDecodeError]=useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
   const [jumpError, setJumpError] = useState<string | null>(null);
@@ -237,9 +238,9 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
 
   const handleJumpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = parseTimestampInput(jumpInput);
+    const parsed = parseTimestampInput(jumpInput.replace(',', '.'));
     if (parsed === null) {
-      setJumpError('Use mm:ss');
+      setJumpError('Zeit prüfen');
       return;
     }
     setJumpError(null);
@@ -296,10 +297,10 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               >
                 <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">
-                  {isSelectingRoi ? 'Drawing Box' : roi ? 'Player Box' : 'Select Player'}
+                  {isSelectingRoi ? 'Markieren' : roi ? 'Rahmen' : 'Spieler wählen'}
                 </span>
                 <span className="sm:hidden">
-                  {isSelectingRoi ? 'Draw' : roi ? 'Box' : 'Player'}
+                  {isSelectingRoi ? 'Ziehen' : roi ? 'Box' : 'Spieler'}
                 </span>
               </button>
 
@@ -324,7 +325,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#182030] hover:bg-[#1F2A3E] text-[#E2E8F0] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#C6F135]"
           >
             <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{videoUrl ? 'Change' : 'Load'}</span>
+            <span>{videoUrl ? 'Wechseln' : 'Laden'}</span>
           </button>
 
           <input
@@ -359,8 +360,11 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               playsInline
               muted
               preload="auto"
+              onError={()=>setDecodeError(true)}
               onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget.duration || 0)}
               onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime)}
+              onLoadedData={e=>onTimeUpdate(e.currentTarget.currentTime)}
+              onPause={e=>onTimeUpdate(e.currentTarget.currentTime)}
               onSeeked={(e) => onTimeUpdate(e.currentTarget.currentTime)}
               onEnded={onEnded}
               className="w-full h-full object-contain block"
@@ -383,7 +387,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             {isSelectingRoi && (
               <div className="absolute bottom-3 left-3 right-3 pointer-events-none flex justify-center">
                 <span className="px-3 py-1.5 rounded-lg bg-[#0B0F17]/90 border border-[#334155] text-xs font-medium text-[#F3F5F8]">
-                  Drag a rectangle around the player to isolate pose tracking
+                  Rahmen um den ganzen Spieler ziehen
                 </span>
               </div>
             )}
@@ -394,7 +398,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               <Upload className="w-5 h-5 text-[#94A3B8]" aria-hidden="true" />
             </div>
             <p className="text-sm font-semibold text-[#F3F5F8]">
-              {slot === 'my' ? 'Load your match or practice video' : 'Load pro reference clip (Chingotto)'}
+              {slot === 'my' ? 'Load your match or practice video' : 'Vergleich laden'}
             </p>
             <p className="mt-1 text-xs text-[#94A3B8] max-w-xs">
               Supports local .mp4 and .mov files of any length — stays 100% on your device.
@@ -410,18 +414,19 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
         )}
       </div>
 
+      {decodeError && <p role="alert" className="p-3 text-sm text-amber-300">Video kann nicht gelesen werden. Probiere einen MP4-Clip mit H.264.</p>}
       {/* Timeline Scrubber + Independent Sync Controls */}
       <div className="px-4 py-3 border-t border-[#1F2937] space-y-2.5 bg-[#101622]">
         {/* Scrubber row */}
         <div className="flex items-center gap-3">
           <span
             data-testid={`timestamp-${slot}`}
-            className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#F3F5F8] min-w-[66px]"
+            className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#F3F5F8] min-w-[58px]"
           >
             {formatTimestamp(currentTime, true)}
           </span>
 
-          <div className="relative flex-1 flex items-center h-6">
+          <div className="relative flex-1 flex items-center h-9">
             {pointAPercent !== null && pointBPercent !== null && pointBPercent > pointAPercent && (
               <div
                 aria-hidden="true"
@@ -436,7 +441,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               type="range"
               min={0}
               max={duration > 0 ? duration : 1}
-              step={0.01}
+              step={0.001}
               value={Math.min(currentTime, duration > 0 ? duration : 1)}
               disabled={!videoUrl || duration <= 0}
               onChange={(e) => onSeek(Number(e.target.value))}
@@ -445,7 +450,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             />
           </div>
 
-          <span className="font-mono tabular-nums text-xs text-[#94A3B8] min-w-[44px] text-right">
+          <span className="font-mono tabular-nums text-xs text-[#94A3B8] min-w-[36px] text-right">
             {formatTimestamp(duration, false)}
           </span>
         </div>
@@ -474,9 +479,9 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               type="submit"
               disabled={!videoUrl}
               aria-label={`Jump ${slotLabel} to entered timestamp`}
-              className="min-h-[40px] px-3 rounded-lg bg-[#182030] hover:bg-[#222D42] text-xs font-semibold text-[#E2E8F0] transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-3 rounded-lg bg-[#182030] hover:bg-[#222D42] text-xs font-semibold text-[#E2E8F0] transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
             >
-              Jump
+              Los
             </button>
             {jumpError && (
               <span className="text-[11px] text-[#FB7185] font-medium" role="alert">
@@ -495,7 +500,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               disabled={!videoUrl}
               onClick={() => onNudgeSeconds(-0.5)}
               aria-label={`Nudge ${slotLabel} back 0.5 seconds`}
-              className="min-h-[40px] min-w-[44px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-medium text-[#CBD5E1] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] min-w-[46px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-medium text-[#CBD5E1] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               -0.5s
             </button>
@@ -503,26 +508,26 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
               type="button"
               disabled={!videoUrl}
               onClick={() => onStepFrames(-1)}
-              aria-label={`Nudge ${slotLabel} back 1 frame`}
-              className="min-h-[40px] min-w-[44px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#F3F5F8] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              aria-label={`Nudge ${slotLabel} back 17 ms`}
+              className="min-h-[44px] min-w-[46px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#F3F5F8] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
-              -1f
+              -17 ms
             </button>
             <button
               type="button"
               disabled={!videoUrl}
               onClick={() => onStepFrames(1)}
-              aria-label={`Nudge ${slotLabel} forward 1 frame`}
-              className="min-h-[40px] min-w-[44px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#F3F5F8] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              aria-label={`Nudge ${slotLabel} forward 17 ms`}
+              className="min-h-[44px] min-w-[46px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#F3F5F8] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
-              +1f
+              +17 ms
             </button>
             <button
               type="button"
               disabled={!videoUrl}
               onClick={() => onNudgeSeconds(0.5)}
               aria-label={`Nudge ${slotLabel} forward 0.5 seconds`}
-              className="min-h-[40px] min-w-[44px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-medium text-[#CBD5E1] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] min-w-[46px] px-2 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-medium text-[#CBD5E1] transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               +0.5s
             </button>
@@ -555,16 +560,11 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
           </div>
         </div>
         <div className="px-3.5 py-2.5 border-r border-[#1F2937]">
-          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Racket Face</div>
-          <div
-            data-testid={`metric-face-${slot}`}
-            className="mt-0.5 font-mono text-base sm:text-lg font-semibold text-[#F3F5F8]"
-          >
-            {metrics.racketOrientation ?? '--'}
-          </div>
+          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Schulterneigung</div>
+          <div>{metrics.shoulderTilt===null ? '–' : metrics.shoulderTilt+'°'}</div>
         </div>
-        <div className="px-3.5 py-2.5">
-          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Contact Point</div>
+        <div>
+          <div className="text-[11px] font-medium text-[#94A3B8] truncate">Handgelenk vor Schulter</div>
           <div
             data-testid={`metric-contact-${slot}`}
             className="mt-0.5 font-mono tabular-nums text-base sm:text-lg font-semibold text-[#F3F5F8]"

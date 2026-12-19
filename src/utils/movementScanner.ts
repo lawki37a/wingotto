@@ -8,6 +8,7 @@ const SAMPLE_FPS = 15;
 const MAX_SAMPLES = 120;
 
 export interface ScanMovementParams {
+  signal?: AbortSignal;
   video: HTMLVideoElement | null;
   slot: PlayerSlot;
   isDemo: boolean;
@@ -22,6 +23,7 @@ export interface ScanMovementParams {
  * six seconds around the playhead), then puts the playhead back where it was.
  */
 export async function scanMovement({
+  signal,
   video,
   slot,
   isDemo,
@@ -49,7 +51,7 @@ export async function scanMovement({
 
   const samples: MovementSample[] = [];
   for (const t of times) {
-    await seekVideoOnce(video, t);
+    await seekVideoOnce(video, t, signal);
     const pose = poseEngine.detectPoseFromVideo(video, roi);
     samples.push({
       timeSec: t,
@@ -58,6 +60,5 @@ export async function scanMovement({
       aspectRatio: pose?.aspectRatio ?? null,
     });
   }
-  await seekVideoOnce(video, currentTime);
   return samples;
 }

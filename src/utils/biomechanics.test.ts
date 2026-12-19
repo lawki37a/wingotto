@@ -1,3 +1,4 @@
+import { armMoved } from './videoEvidence';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -6,7 +7,6 @@ import {
   calculateRacketOrientation,
   calculateShoulderTilt,
   extractBiomechanics,
-  generateCoachingCues,
   mapCroppedLandmarksToFullFrame,
   normalizeRoiBox,
   POSE_LANDMARK,
@@ -114,80 +114,43 @@ test('extractBiomechanics switches racket arm and hand between right and left ha
   assert.equal(leftMetrics.racketOrientation, 'Closed');
 });
 
-test('generateCoachingCues outputs plain-language coaching cues without raw delta numbers', () => {
-  const cues = generateCoachingCues(
-    {
-      kneeBend: 152,
-      leftKneeBend: 152,
-      rightKneeBend: 152,
-      racketElbowAngle: 132,
-      shoulderTilt: 10,
-      shoulderTiltSigned: 10,
-      racketOrientation: 'Flat',
-      racketOrientationDeg: 0,
-      contactPointCm: 10,
-    },
-    {
-      kneeBend: 136,
-      leftKneeBend: 136,
-      rightKneeBend: 136,
-      racketElbowAngle: 100,
-      shoulderTilt: 4,
-      shoulderTiltSigned: 4,
-      racketOrientation: 'Open',
-      racketOrientationDeg: 22,
-      contactPointCm: 34,
-    }
+test('a motionless pose cannot verify contact, even when translated', () => {
+  const pose = makeEmptyPose();
+  for (const id of [POSE_LANDMARK.RIGHT_SHOULDER, POSE_LANDMARK.RIGHT_HIP, POSE_LANDMARK.RIGHT_WRIST])
+    pose[id].visibility = 1;
+  pose[POSE_LANDMARK.RIGHT_HIP].y = 0.76;
+  assert.equal(armMoved(pose, pose, 'right', 1.8), false);
+  assert.equal(
+    armMoved(
+      pose,
+      pose.map((p) => ({ ...p, x: p.x + 0.3 })),
+      'right',
+      1.8
+    ),
+    false
   );
-
-  assert.equal(cues.length, 3);
-  assert.equal(cues[0].headline, 'Stance: Too upright — sink lower into your knees');
-  assert.equal(cues[1].headline, 'Prep: Swing too big — keep elbow tighter');
-  assert.equal(cues[2].headline, 'Contact: Hitting too late — meet the ball further in front');
-  // Ensure zero confusing raw delta degree numbers appear in coaching cues
-  for (const cue of cues) {
-    assert.equal(/[+-]\d+°/.test(cue.headline), false);
-  }
 });
 
-test('generateCoachingCues reports positive feedback when matched with Pro', () => {
-  const cues = generateCoachingCues(
-    {
-      kneeBend: 138,
-      leftKneeBend: 138,
-      rightKneeBend: 138,
-      racketElbowAngle: 104,
-      shoulderTilt: 5,
-      shoulderTiltSigned: 5,
-      racketOrientation: 'Open',
-      racketOrientationDeg: 20,
-      contactPointCm: 32,
-    },
-    {
-      kneeBend: 135,
-      leftKneeBend: 135,
-      rightKneeBend: 135,
-      racketElbowAngle: 100,
-      shoulderTilt: 4,
-      shoulderTiltSigned: 4,
-      racketOrientation: 'Open',
-      racketOrientationDeg: 22,
-      contactPointCm: 35,
-    }
-  );
-
-  assert.equal(cues[0].headline, 'Stance: Good depth');
-  assert.equal(cues[0].tone, 'good');
-  assert.equal(cues[1].headline, 'Prep: Compact and controlled');
-  assert.equal(cues[1].tone, 'good');
-  assert.equal(cues[2].tone, 'good');
+test('motion must belong to the selected, visible hitting arm', () => {
+  const pose = makeEmptyPose();
+  for (const id of [POSE_LANDMARK.RIGHT_SHOULDER, POSE_LANDMARK.RIGHT_HIP, POSE_LANDMARK.RIGHT_WRIST])
+    pose[id].visibility = 1;
+  pose[POSE_LANDMARK.RIGHT_HIP].y = 0.76;
+  const next = pose.map((p) => ({ ...p }));
+  next[POSE_LANDMARK.RIGHT_WRIST].x = 0.62;
+  assert.equal(armMoved(pose, next, 'right', 1.8), true);
+  assert.equal(armMoved(pose, next, 'left', 1.8), false);
+  next[POSE_LANDMARK.RIGHT_WRIST].visibility = 0.05;
+  assert.equal(armMoved(pose, next, 'right', 1.8), false);
 });
 
 test('mapCroppedLandmarksToFullFrame and normalizeRoiBox remain accurate', () => {
-  const mapped = mapCroppedLandmarksToFullFrame(
-    [{ x: 0.5, y: 0.5, visibility: 1 }],
-    { x: 0.2, y: 0.1, width: 0.4, height: 0.6 }
-  );
+  const mapped = mapCroppedLandmarksToFullFrame([{ x: 0.5, y: 0.5, visibility: 1 }], {
+    x: 0.2,
+    y: 0.1,
+    width: 0.4,
+    height: 0.6,
+  });
   assert.ok(Math.abs(mapped[0].x - 0.4) < 1e-6);
   assert.ok(Math.abs(mapped[0].y - 0.4) < 1e-6);
 

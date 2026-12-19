@@ -70,12 +70,12 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           type="button"
           disabled={!hasAnyVideo}
           onClick={() => onSyncedStep(-1)}
-          aria-label="Step both videos back 1 frame"
-          title="Step both -1 frame (,)"
+          aria-label="Step both videos back 17 ms"
+          title="Step both -17 ms (,)"
           className="min-h-[44px] px-3 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#E2E8F0] flex items-center gap-1 transition disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#C6F135]"
         >
           <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-          <span>-1f</span>
+          <span>-17 ms</span>
         </button>
 
         <button
@@ -94,7 +94,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           ) : (
             <>
               <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-              <span>Play Both</span>
+              <span>Abspielen</span>
             </>
           )}
         </button>
@@ -103,11 +103,11 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           type="button"
           disabled={!hasAnyVideo}
           onClick={() => onSyncedStep(1)}
-          aria-label="Step both videos forward 1 frame"
-          title="Step both +1 frame (.)"
+          aria-label="Step both videos forward 17 ms"
+          title="Step both +17 ms (.)"
           className="min-h-[44px] px-3 rounded-lg bg-[#182030] hover:bg-[#222D42] active:scale-95 text-xs font-mono font-semibold text-[#E2E8F0] flex items-center gap-1 transition disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#C6F135]"
         >
-          <span>+1f</span>
+          <span>+17 ms</span>
           <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </button>
 
@@ -115,8 +115,8 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           type="button"
           disabled={!hasAnyVideo || isAutoSyncing}
           onClick={onAutoSyncContact}
-          aria-label="Auto-Sync Contact frame for both videos"
-          title="Auto-detect and jump to peak contact frame (C)"
+          aria-label="Vorschlag für beide Videos"
+          title="Armbewegung suchen (C)"
           className="min-h-[44px] px-3.5 rounded-lg bg-[#19283B] hover:bg-[#223650] border border-[#38BDF8]/50 active:scale-[0.98] text-xs font-semibold text-[#E0F2FE] flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#C6F135]"
         >
           {isAutoSyncing ? (
@@ -124,7 +124,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
           ) : (
             <Target className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
           )}
-          <span>{isAutoSyncing ? 'Syncing…' : 'Auto-Sync Contact'}</span>
+          <span>{isAutoSyncing ? 'Suche …' : 'Vorschlag prüfen'}</span>
         </button>
       </div>
 
@@ -215,7 +215,7 @@ export const MasterTransportBar: React.FC<MasterTransportBarProps> = ({
       <div className="flex flex-wrap items-center gap-2">
         {([
           ['my', 'You', myHandedness],
-          ['pro', 'Pro', proHandedness],
+          ['pro', 'Vergleich', proHandedness],
         ] as const).map(([slot, label, hand]) => (
           <div
             key={slot}
