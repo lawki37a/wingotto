@@ -39,6 +39,10 @@ interface VideoComparePaneProps {
   onTimeUpdate: (timeSec: number) => void;
   onLoadedMetadata: (durationSec: number) => void;
   onEnded: () => void;
+  /** Player box, timestamp jump and nudge buttons (hidden in the simple mobile flow) */
+  showFineControls?: boolean;
+  /** Per-video metric readouts strip */
+  showMetrics?: boolean;
 }
 
 export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
@@ -67,6 +71,8 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
   onTimeUpdate,
   onLoadedMetadata,
   onEnded,
+  showFineControls = true,
+  showMetrics = true,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -273,7 +279,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {videoUrl && (
+          {videoUrl && showFineControls && (
             <>
               <button
                 type="button"
@@ -445,6 +451,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
         </div>
 
         {/* Jump & Fine Nudge row */}
+        {showFineControls && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5">
             <label htmlFor={`jump-${slot}`} className="sr-only">
@@ -521,9 +528,11 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* Live Automatic Biomechanical Readouts Strip */}
+      {showMetrics && (
       <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-[#1F2937] bg-[#0E1420]">
         <div className="px-3.5 py-2.5 border-b sm:border-b-0 border-r border-[#1F2937]">
           <div className="text-[11px] font-medium text-[#94A3B8] truncate">Knee Bend</div>
@@ -566,6 +575,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
           </div>
         </div>
       </div>
+      )}
     </section>
   );
 };

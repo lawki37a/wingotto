@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Film, Hand, Keyboard, Loader2 } from 'lucide-react';
+import { Camera, Check, ChevronDown, Crosshair, Film, Hand, Keyboard, Loader2 } from 'lucide-react';
 import type {
   ABLoopState,
   Handedness,
@@ -36,6 +36,49 @@ import { OfflineReadyBadge } from './components/OfflineReadyBadge';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { VideoComparePane } from './components/VideoComparePane';
+import { ClipStrokePicker } from './components/ClipStrokePicker';
+import { CoachView, type AnalysisStatus } from './components/CoachView';
+import { MetricsDetails } from './components/MetricsDetails';
+import type { BiomechanicsMetrics } from './types/padel';
+import { buildCoachPlan, getStroke, STROKES, type StrokeId } from './utils/coach';
+import { buildMaximusExport, buildMaximusText, copyToClipboard } from './utils/maximusExport';
+import {
+  compareWithPrevious,
+  createProgressEntry,
+  entriesForStroke,
+  loadProgress,
+  saveProgressEntry,
+  type ProgressEntry,
+} from './utils/progress';
+import { loadProClip, saveProClip } from './utils/proLibrary';
+
+const STROKE_KEY = 'wingotto.stroke';
+const HAND_KEY = 'wingotto.myHandedness';
+
+function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const v = localStorage.getItem(key) as T | null;
+    return v && allowed.includes(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // private mode: preference just isn't remembered
+  }
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+interface AnalysisSnapshot {
+  key: string;
+  my: BiomechanicsMetrics;
+  pro: BiomechanicsMetrics;
+}
 
 interface SlotMediaState {
   fileName: string | null;
@@ -72,7 +115,21 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(0.5);
-  const [myHandedness, setMyHandedness] = useState<Handedness>('right');
+  const [myHandedness, setMyHandedness] = useState<Handedness>(() =>
+    readPref<Handedness>(HAND_KEY, ['right', 'left'], 'right')
+  );
+  const [stroke, setStroke] = useState<StrokeId>(() =>
+    readPref<StrokeId>(STROKE_KEY, STROKES.map((x) => x.id), 'forehand-volley')
+  );
+  const [proIsSaved, setProIsSaved] = useState(false);
+  const [isLoadingPro, setIsLoadingPro] = useState(false);
+  const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatus>('waiting');
+  const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
+  const [progress, setProgress] = useState<ProgressEntry[]>(() => loadProgress());
+  const [currentEntry, setCurrentEntry] = useState<ProgressEntry | null>(null);
+  const [fineOpen, setFineOpen] = useState(false);
+  const strokeRef = useRef(stroke);
+  strokeRef.current = stroke;
   const [proHandedness, setProHandedness] = useState<Handedness>('right');
   const smoothingRef = useRef<Record<PlayerSlot, SmoothingState | null>>({ my: null, pro: null });
   const [showSkeleton, setShowSkeleton] = useState(true);
@@ -238,7 +295,7 @@ export default function App() {
   }, [isPlaying, runPoseForSlot]);
 
   const handleSelectFile = useCallback(
-    (slot: PlayerSlot, file: File) => {
+    (slot: PlayerSlot, file: Blob, name: string = (file as File).name ?? 'clip') => {
       const url = URL.createObjectURL(file);
       setIsPlaying(false);
       myVideoRef.current?.pause();
@@ -252,7 +309,7 @@ export default function App() {
       setSlot((prev) => {
         if (prev.videoUrl) URL.revokeObjectURL(prev.videoUrl);
         return {
-          fileName: file.name,
+          fileName: name,
           videoUrl: url,
           isDemo: false,
           currentTime: 0,
@@ -603,6 +660,7 @@ export default function App() {
             roi: mySlotRef.current.roi,
             handedness: myHandedness,
             abLoop: abLoopRef.current,
+            contactStyle: getStroke(strokeRef.current).contactStyle,
           })
         : null;
 
@@ -615,6 +673,7 @@ export default function App() {
             currentTime: proVideoRef.current?.currentTime ?? proSlotRef.current.currentTime,
             roi: proSlotRef.current.roi,
             handedness: proHandedness,
+            contactStyle: getStroke(strokeRef.current).contactStyle,
           })
         : null;
 
@@ -624,6 +683,149 @@ export default function App() {
       setIsAutoSyncing(false);
     }
   }, [isAutoSyncing, pauseAll, myHandedness, proHandedness, seekSlot]);
+
+  // ---- Simple 3-step flow: clip & stroke -> automatic analysis -> coach view ----
+
+  const isAutoSyncingRef = useRef(isAutoSyncing);
+  isAutoSyncingRef.current = isAutoSyncing;
+  const handleAutoSyncContactRef = useRef(handleAutoSyncContact);
+  handleAutoSyncContactRef.current = handleAutoSyncContact;
+
+  const handleSelectProFile = useCallback(
+    (file: File) => {
+      const forStroke = strokeRef.current;
+      handleSelectFile('pro', file);
+      setProIsSaved(false);
+      void saveProClip({
+        stroke: forStroke,
+        name: file.name,
+        blob: file,
+        handedness: proHandedness,
+        savedAt: new Date().toISOString(),
+      }).then((ok) => {
+        if (ok && strokeRef.current === forStroke) setProIsSaved(true);
+      });
+    },
+    [handleSelectFile, proHandedness]
+  );
+
+  // Suggest the saved pro clip for the chosen stroke (or clear a clip that belongs to another stroke)
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingPro(true);
+    void loadProClip(stroke).then((record) => {
+      if (cancelled) return;
+      setIsLoadingPro(false);
+      if (record) {
+        handleSelectFile('pro', record.blob, record.name);
+        setProHandedness(record.handedness);
+        setProIsSaved(true);
+      } else {
+        setProIsSaved(false);
+        if (!proSlotRef.current.isDemo) {
+          setProSlot((prev) => {
+            if (prev.videoUrl) URL.revokeObjectURL(prev.videoUrl);
+            return INITIAL_SLOT;
+          });
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [stroke, handleSelectFile]);
+
+  const handleChangeStroke = useCallback((next: StrokeId) => {
+    setStroke(next);
+    writePref(STROKE_KEY, next);
+  }, []);
+
+  const handleChangeMyHandedness = useCallback((hand: Handedness) => {
+    setMyHandedness(hand);
+    writePref(HAND_KEY, hand);
+  }, []);
+
+  /** Stores the analysed frame as this clip's result (demo clips are not logged). */
+  const commitResult = useCallback(
+    (key: string, my: BiomechanicsMetrics, pro: BiomechanicsMetrics, reuseId: string | null) => {
+      setSnapshot({ key, my, pro });
+      const plan = buildCoachPlan(strokeRef.current, my, pro);
+      const entry = createProgressEntry(
+        plan,
+        my,
+        mySlotRef.current.fileName,
+        proSlotRef.current.fileName
+      );
+      if (reuseId) entry.id = reuseId;
+      setCurrentEntry(entry);
+      if (!mySlotRef.current.isDemo && plan.hasData) {
+        setProgress(saveProgressEntry(entry));
+      }
+    },
+    []
+  );
+
+  const analysisKey =
+    mySlot.videoUrl && proSlot.videoUrl && mySlot.duration > 0 && proSlot.duration > 0
+      ? `${mySlot.videoUrl}|${proSlot.videoUrl}|${stroke}|${myHandedness}`
+      : null;
+  const runningKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!analysisKey) {
+      runningKeyRef.current = null;
+      setAnalysisStatus('waiting');
+      setSnapshot(null);
+      setCurrentEntry(null);
+      return;
+    }
+    if (runningKeyRef.current === analysisKey) return;
+    runningKeyRef.current = analysisKey;
+    setAnalysisStatus('analyzing');
+    setSnapshot(null);
+    setCurrentEntry(null);
+
+    void (async () => {
+      // Wait until a previous scan has finished, then find and sync both contact frames
+      while (isAutoSyncingRef.current) await wait(150);
+      if (runningKeyRef.current !== analysisKey) return;
+      await handleAutoSyncContactRef.current();
+      // Let the seeked frames decode and the pose model read them
+      await wait(450);
+      runPoseForSlot('my');
+      runPoseForSlot('pro');
+      await wait(350);
+      if (runningKeyRef.current !== analysisKey) return;
+      commitResult(analysisKey, myMetricsRef.current, proMetricsRef.current, null);
+      setAnalysisStatus('done');
+    })();
+  }, [analysisKey, commitResult, runPoseForSlot]);
+
+  const handleUseCurrentFrame = useCallback(() => {
+    if (!analysisKey) return;
+    commitResult(analysisKey, myMetricsRef.current, proMetricsRef.current, currentEntry?.id ?? null);
+    setAnalysisStatus('done');
+  }, [analysisKey, commitResult, currentEntry]);
+
+  const coachPlan = useMemo(
+    () => (snapshot ? buildCoachPlan(stroke, snapshot.my, snapshot.pro) : null),
+    [snapshot, stroke]
+  );
+  const strokeHistory = useMemo(() => entriesForStroke(progress, stroke), [progress, stroke]);
+  const progressComparison = useMemo(() => {
+    if (!coachPlan || !coachPlan.hasData) return null;
+    const previous = strokeHistory.find((e) => e.id !== currentEntry?.id);
+    return compareWithPrevious(coachPlan, previous);
+  }, [coachPlan, strokeHistory, currentEntry]);
+
+  const handleCopyJson = useCallback(async () => {
+    if (!currentEntry) return false;
+    return copyToClipboard(JSON.stringify(buildMaximusExport(currentEntry), null, 2));
+  }, [currentEntry]);
+  const handleCopyText = useCallback(async () => {
+    if (!currentEntry) return false;
+    return copyToClipboard(buildMaximusText(currentEntry));
+  }, [currentEntry]);
 
   const handleSaveSnapshot = useCallback(async () => {
     if (snapshotStatus === 'saving') return;
@@ -726,214 +928,237 @@ export default function App() {
 
   const hasAnyVideo = !!mySlot.videoUrl || !!proSlot.videoUrl;
 
+  const step = !mySlot.videoUrl || !proSlot.videoUrl ? 1 : analysisStatus === 'done' ? 3 : 2;
+
+  const clipStrokePicker = (
+    <ClipStrokePicker
+      stroke={stroke}
+      myFileName={mySlot.fileName}
+      proFileName={proSlot.fileName}
+      proIsSaved={proIsSaved}
+      isLoadingPro={isLoadingPro}
+      myHandedness={myHandedness}
+      onChangeStroke={handleChangeStroke}
+      onSelectMyFile={(f) => handleSelectFile('my', f)}
+      onSelectProFile={handleSelectProFile}
+      onChangeMyHandedness={handleChangeMyHandedness}
+    />
+  );
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#0B0F17] text-[#F3F5F8]">
-      {/* Compact 3-Zone Top Header */}
       <header className="h-14 px-3 sm:px-6 border-b border-[#1F2937] bg-[#0E131D] flex items-center justify-between gap-2 sm:gap-4">
-        {/* Zone 1: Brand wordmark + verified offline status */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <span className="font-display text-lg sm:text-2xl font-bold tracking-wide text-[#F3F5F8] whitespace-nowrap shrink-0">
-            Padel <span className="hidden sm:inline">Movement </span>Compare
+          <span className="font-display text-xl sm:text-2xl font-bold tracking-wide text-[#F3F5F8] whitespace-nowrap shrink-0">
+            Wingotto
           </span>
           <OfflineReadyBadge />
         </div>
 
-        {/* Zone 2: Clean workspace text triggers */}
-        <nav aria-label="Workspace actions" className="hidden sm:flex items-center gap-6 text-xs font-medium text-[#94A3B8]">
+        <nav aria-label="Weitere Werkzeuge" className="flex items-center gap-1 sm:gap-4 text-xs font-medium text-[#94A3B8]">
           <button
             type="button"
             disabled={isLoadingDemo}
             onClick={handleLoadDemoClips}
-            className="hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            aria-label="Beispiel laden"
+            className="min-h-[40px] px-2 hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             {isLoadingDemo ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C6F135]" aria-hidden="true" />
+              <Loader2 className="w-4 h-4 animate-spin text-[#C6F135]" aria-hidden="true" />
             ) : (
-              <Film className="w-3.5 h-3.5" aria-hidden="true" />
+              <Film className="w-4 h-4" aria-hidden="true" />
             )}
-            <span>{isLoadingDemo ? 'Preparing Sample...' : 'Load Sample Match'}</span>
+            <span className="hidden sm:inline">Beispiel</span>
           </button>
-
+          <button
+            type="button"
+            onClick={() => setShowGripCheck(true)}
+            aria-label="Griff-Check"
+            className="min-h-[40px] px-2 hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Hand className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Griff-Check</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowShortcuts(true)}
-            className="hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:flex min-h-[40px] px-2 hover:text-[#F3F5F8] transition-colors items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+            <Keyboard className="w-4 h-4" aria-hidden="true" />
             <span>Shortcuts</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setShowGripCheck(true)}
-            className="hover:text-[#F3F5F8] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Hand className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Grip Check</span>
-          </button>
-
           <PWAInstallButton />
         </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={!hasAnyVideo || snapshotStatus === 'saving'}
-            onClick={handleSaveSnapshot}
-            aria-label="Save combined side-by-side PNG snapshot"
-            className="min-h-[40px] px-2.5 sm:px-4 rounded-lg bg-[#1C2638] hover:bg-[#26344C] border border-[#334155] text-xs sm:text-sm font-semibold text-[#F3F5F8] flex items-center gap-1.5 sm:gap-2 transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#C6F135]"
-          >
-            {snapshotStatus === 'saved' ? (
-              <>
-                <Check className="w-4 h-4 text-[#C6F135]" aria-hidden="true" />
-                <span>Saved</span>
-              </>
-            ) : (
-              <>
-                <Camera className="w-4 h-4 text-[#C6F135]" aria-hidden="true" />
-                <span className="hidden sm:inline">Save Snapshot</span>
-                <span className="sm:hidden">Snapshot</span>
-              </>
-            )}
-          </button>
-        </div>
       </header>
 
-      {/* Main Analysis Workspace */}
-      <main className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-6 py-4 space-y-3.5">
-        {/* Mobile quick bar for sample clips & shortcuts */}
-        <div className="flex sm:hidden items-center justify-between gap-2 text-xs text-[#94A3B8]">
-          <button
-            type="button"
-            disabled={isLoadingDemo}
-            onClick={handleLoadDemoClips}
-            className="min-h-[40px] px-3 rounded-lg bg-[#121824] border border-[#1F2937] text-[#E2E8F0] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {isLoadingDemo ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C6F135]" aria-hidden="true" />
-            ) : (
-              <Film className="w-3.5 h-3.5 text-[#C6F135]" aria-hidden="true" />
-            )}
-            <span>{isLoadingDemo ? 'Preparing Sample...' : 'Load Sample Match'}</span>
-          </button>
+      <main className="flex-1 w-full max-w-[1100px] mx-auto px-3 sm:px-6 py-4 space-y-3.5">
+        {/* Step indicator */}
+        <ol aria-label="Ablauf" className="grid grid-cols-3 gap-2 text-[11px] sm:text-xs font-semibold">
+          {['Clip & Schlag', 'Analyse', 'Coach'].map((label, i) => {
+            const n = i + 1;
+            const state = n < step ? 'done' : n === step ? 'active' : 'todo';
+            return (
+              <li
+                key={label}
+                aria-current={state === 'active' ? 'step' : undefined}
+                className={`rounded-lg px-2 py-2 flex items-center justify-center gap-1.5 border ${
+                  state === 'active'
+                    ? 'border-[#C6F135] text-[#C6F135] bg-[#C6F135]/10'
+                    : state === 'done'
+                      ? 'border-[#1F2937] text-[#4ADE80] bg-[#121824]'
+                      : 'border-[#1F2937] text-[#64748B] bg-[#121824]'
+                }`}
+              >
+                {state === 'done' ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <span>{n}</span>}
+                <span className="truncate">{label}</span>
+              </li>
+            );
+          })}
+        </ol>
 
-          <button
-            type="button"
-            onClick={() => setShowGripCheck(true)}
-            className="min-h-[40px] px-3 rounded-lg bg-[#121824] border border-[#1F2937] text-[#E2E8F0] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Hand className="w-3.5 h-3.5 text-[#C6F135]" aria-hidden="true" />
-            <span>Grip Check</span>
-          </button>
+        {/* Step 3 first once ready: the coach view */}
+        <CoachView
+          status={analysisStatus}
+          plan={coachPlan}
+          comparison={progressComparison}
+          history={strokeHistory}
+          currentEntryId={currentEntry?.id ?? null}
+          canExport={!!currentEntry}
+          onCopyJson={handleCopyJson}
+          onCopyText={handleCopyText}
+        />
 
-          <PWAInstallButton />
-        </div>
+        {/* Step 1: clip & stroke (moves below the videos once the coach view is ready) */}
+        {step !== 3 && clipStrokePicker}
+        {hasAnyVideo && (
+          <div className={`grid ${fineOpen ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-2'} gap-2 sm:gap-4 items-stretch`}>
+              <VideoComparePane
+                slot="my"
+                title="Ich"
+                accentColor="#C6F135"
+                fileName={mySlot.fileName}
+                videoUrl={mySlot.videoUrl}
+                isDemo={mySlot.isDemo}
+                videoRef={myVideoRef}
+                currentTime={mySlot.currentTime}
+                duration={mySlot.duration}
+                landmarks={mySlot.landmarks}
+                metrics={myMetrics}
+                handedness={myHandedness}
+                showSkeleton={showSkeleton}
+                roi={mySlot.roi}
+                isSelectingRoi={selectingRoiSlot === 'my'}
+                abLoop={abLoop}
+                onSelectFile={(f) => handleSelectFile('my', f)}
+                showFineControls={fineOpen}
+                showMetrics={false}
+                onSeek={(t) => seekSlot('my', t)}
+                onStepFrames={(f) => handleStepSlotFrames('my', f)}
+                onNudgeSeconds={(s) => handleNudgeSlotSeconds('my', s)}
+                onToggleSelectRoi={() =>
+                  setSelectingRoiSlot((prev) => (prev === 'my' ? null : 'my'))
+                }
+                onCommitRoi={(roi) => handleCommitRoi('my', roi)}
+                onTimeUpdate={(t) => {
+                  setMySlot((prev) => ({
+                    ...prev,
+                    currentTime: t,
+                    landmarks: prev.isDemo ? getDemoPoseForTime('my', t, prev.roi) : prev.landmarks,
+                  }));
+                  if (!isPlayingRef.current && !mySlotRef.current.isDemo) {
+                    runPoseForSlot('my');
+                  }
+                }}
+                onLoadedMetadata={(dur) => {
+                  setMySlot((prev) => ({
+                    ...prev,
+                    duration: Number.isFinite(dur) && dur > 0 ? dur : prev.duration,
+                  }));
+                  requestAnimationFrame(() => runPoseForSlot('my'));
+                }}
+                onEnded={() => {
+                  if (!abLoopRef.current.enabled) {
+                    setIsPlaying(false);
+                  }
+                }}
+              />
 
-        {/* Side-by-Side (Desktop) / Stacked (Mobile) Dual Video Viewports */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-          <VideoComparePane
-            slot="my"
-            title="My Video"
-            accentColor="#C6F135"
-            fileName={mySlot.fileName}
-            videoUrl={mySlot.videoUrl}
-            isDemo={mySlot.isDemo}
-            videoRef={myVideoRef}
-            currentTime={mySlot.currentTime}
-            duration={mySlot.duration}
-            landmarks={mySlot.landmarks}
-            metrics={myMetrics}
-            handedness={myHandedness}
-            showSkeleton={showSkeleton}
-            roi={mySlot.roi}
-            isSelectingRoi={selectingRoiSlot === 'my'}
-            abLoop={abLoop}
-            onSelectFile={(f) => handleSelectFile('my', f)}
-            onSeek={(t) => seekSlot('my', t)}
-            onStepFrames={(f) => handleStepSlotFrames('my', f)}
-            onNudgeSeconds={(s) => handleNudgeSlotSeconds('my', s)}
-            onToggleSelectRoi={() =>
-              setSelectingRoiSlot((prev) => (prev === 'my' ? null : 'my'))
-            }
-            onCommitRoi={(roi) => handleCommitRoi('my', roi)}
-            onTimeUpdate={(t) => {
-              setMySlot((prev) => ({
-                ...prev,
-                currentTime: t,
-                landmarks: prev.isDemo ? getDemoPoseForTime('my', t, prev.roi) : prev.landmarks,
-              }));
-              if (!isPlayingRef.current && !mySlotRef.current.isDemo) {
-                runPoseForSlot('my');
-              }
-            }}
-            onLoadedMetadata={(dur) => {
-              setMySlot((prev) => ({
-                ...prev,
-                duration: Number.isFinite(dur) && dur > 0 ? dur : prev.duration,
-              }));
-              requestAnimationFrame(() => runPoseForSlot('my'));
-            }}
-            onEnded={() => {
-              if (!abLoopRef.current.enabled) {
-                setIsPlaying(false);
-              }
-            }}
-          />
+              <VideoComparePane
+                slot="pro"
+                title="Pro"
+                accentColor="#38BDF8"
+                fileName={proSlot.fileName}
+                videoUrl={proSlot.videoUrl}
+                isDemo={proSlot.isDemo}
+                videoRef={proVideoRef}
+                currentTime={proSlot.currentTime}
+                duration={proSlot.duration}
+                landmarks={proSlot.landmarks}
+                metrics={proMetrics}
+                handedness={proHandedness}
+                showSkeleton={showSkeleton}
+                roi={proSlot.roi}
+                isSelectingRoi={selectingRoiSlot === 'pro'}
+                onSelectFile={handleSelectProFile}
+                showFineControls={fineOpen}
+                showMetrics={false}
+                onSeek={(t) => seekSlot('pro', t)}
+                onStepFrames={(f) => handleStepSlotFrames('pro', f)}
+                onNudgeSeconds={(s) => handleNudgeSlotSeconds('pro', s)}
+                onToggleSelectRoi={() =>
+                  setSelectingRoiSlot((prev) => (prev === 'pro' ? null : 'pro'))
+                }
+                onCommitRoi={(roi) => handleCommitRoi('pro', roi)}
+                onTimeUpdate={(t) => {
+                  setProSlot((prev) => ({
+                    ...prev,
+                    currentTime: t,
+                    landmarks: prev.isDemo ? getDemoPoseForTime('pro', t, prev.roi) : prev.landmarks,
+                  }));
+                  if (!isPlayingRef.current && !proSlotRef.current.isDemo) {
+                    runPoseForSlot('pro');
+                  }
+                }}
+                onLoadedMetadata={(dur) => {
+                  setProSlot((prev) => ({
+                    ...prev,
+                    duration: Number.isFinite(dur) && dur > 0 ? dur : prev.duration,
+                  }));
+                  requestAnimationFrame(() => runPoseForSlot('pro'));
+                }}
+                onEnded={() => {
+                  if (!abLoopRef.current.enabled && !mySlotRef.current.videoUrl) {
+                    setIsPlaying(false);
+                  }
+                }}
+              />
+          </div>
+        )}
 
-          <VideoComparePane
-            slot="pro"
-            title="Pro Reference (Chingotto)"
-            accentColor="#38BDF8"
-            fileName={proSlot.fileName}
-            videoUrl={proSlot.videoUrl}
-            isDemo={proSlot.isDemo}
-            videoRef={proVideoRef}
-            currentTime={proSlot.currentTime}
-            duration={proSlot.duration}
-            landmarks={proSlot.landmarks}
-            metrics={proMetrics}
-            handedness={proHandedness}
-            showSkeleton={showSkeleton}
-            roi={proSlot.roi}
-            isSelectingRoi={selectingRoiSlot === 'pro'}
-            onSelectFile={(f) => handleSelectFile('pro', f)}
-            onSeek={(t) => seekSlot('pro', t)}
-            onStepFrames={(f) => handleStepSlotFrames('pro', f)}
-            onNudgeSeconds={(s) => handleNudgeSlotSeconds('pro', s)}
-            onToggleSelectRoi={() =>
-              setSelectingRoiSlot((prev) => (prev === 'pro' ? null : 'pro'))
-            }
-            onCommitRoi={(roi) => handleCommitRoi('pro', roi)}
-            onTimeUpdate={(t) => {
-              setProSlot((prev) => ({
-                ...prev,
-                currentTime: t,
-                landmarks: prev.isDemo ? getDemoPoseForTime('pro', t, prev.roi) : prev.landmarks,
-              }));
-              if (!isPlayingRef.current && !proSlotRef.current.isDemo) {
-                runPoseForSlot('pro');
-              }
-            }}
-            onLoadedMetadata={(dur) => {
-              setProSlot((prev) => ({
-                ...prev,
-                duration: Number.isFinite(dur) && dur > 0 ? dur : prev.duration,
-              }));
-              requestAnimationFrame(() => runPoseForSlot('pro'));
-            }}
-            onEnded={() => {
-              if (!abLoopRef.current.enabled && !mySlotRef.current.videoUrl) {
-                setIsPlaying(false);
-              }
-            }}
-          />
-        </div>
-
-        {/* 3 Automatic Plain-Language Coaching Cues */}
-        <ComparisonDeltaBar cues={coachingCues} />
-
-        {/* Master Sync & Playback Toolbar */}
+        {step === 3 && clipStrokePicker}
+        {/* Optional fine-tuning, collapsed by default */}
+        <details
+          className="group bg-[#121824] border border-[#1F2937] rounded-xl"
+          open={fineOpen}
+          onToggle={(e) => setFineOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary className="min-h-[48px] px-4 flex items-center justify-between cursor-pointer list-none text-sm font-semibold text-[#E2E8F0]">
+            <span>Feinjustieren (optional)</span>
+            <ChevronDown className="w-4 h-4 text-[#94A3B8] transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="px-3 pb-3 space-y-3">
+            <p className="text-xs text-[#94A3B8] px-1">
+              Falls der Treffpunkt nicht stimmt: Frames verschieben und dann den aktuellen Frame übernehmen.
+            </p>
+            <button
+              type="button"
+              disabled={!analysisKey}
+              onClick={handleUseCurrentFrame}
+              className="w-full min-h-[44px] px-4 rounded-lg bg-[#182030] border border-[#334155] text-sm font-semibold text-[#F3F5F8] flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer hover:bg-[#222D42]"
+            >
+              <Crosshair className="w-4 h-4 text-[#C6F135]" aria-hidden="true" />
+              Diesen Frame als Treffpunkt nehmen
+            </button>
         <MasterTransportBar
           hasAnyVideo={hasAnyVideo}
           isPlaying={isPlaying}
@@ -958,7 +1183,6 @@ export default function App() {
             setAbLoop({ enabled: false, pointA: null, pointB: null, proPointA: null })
           }
         />
-
         <PhasePanel
           myMarks={myPhases}
           proMarks={proPhases}
@@ -968,7 +1192,21 @@ export default function App() {
           onClear={handleClearPhase}
           onJump={handleJumpToPhase}
         />
+          </div>
+        </details>
 
+        {/* Numbers for those who want them */}
+        <details className="group bg-[#121824] border border-[#1F2937] rounded-xl">
+          <summary className="min-h-[48px] px-4 flex items-center justify-between cursor-pointer list-none text-sm font-semibold text-[#E2E8F0]">
+            <span>Details: alle Werte</span>
+            <ChevronDown className="w-4 h-4 text-[#94A3B8] transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="px-4 pb-4 space-y-3">
+            <p className="text-xs text-[#94A3B8]">
+              {snapshot ? 'Werte im erkannten Treffpunkt.' : 'Live-Werte im aktuellen Frame.'}
+            </p>
+            <MetricsDetails my={snapshot?.my ?? myMetrics} pro={snapshot?.pro ?? proMetrics} />
+            <ComparisonDeltaBar cues={coachingCues} />
         <MovementPanel
           hasAnyVideo={hasAnyVideo}
           isAnalyzing={isAnalyzingMovement}
@@ -977,6 +1215,21 @@ export default function App() {
           cues={movementCues}
           onAnalyze={handleAnalyzeMovement}
         />
+            <button
+              type="button"
+              disabled={!hasAnyVideo || snapshotStatus === 'saving'}
+              onClick={handleSaveSnapshot}
+              className="min-h-[44px] px-4 rounded-lg bg-[#1C2638] hover:bg-[#26344C] border border-[#334155] text-sm font-semibold text-[#F3F5F8] flex items-center gap-2 transition-colors disabled:opacity-40 cursor-pointer"
+            >
+              {snapshotStatus === 'saved' ? (
+                <Check className="w-4 h-4 text-[#C6F135]" aria-hidden="true" />
+              ) : (
+                <Camera className="w-4 h-4 text-[#C6F135]" aria-hidden="true" />
+              )}
+              <span>{snapshotStatus === 'saved' ? 'Gespeichert' : 'Bild speichern'}</span>
+            </button>
+          </div>
+        </details>
 
         {/* Quiet Inline Contextual Footer / Model Notice */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-xs text-[#64748B]">

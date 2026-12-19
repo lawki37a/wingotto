@@ -126,7 +126,7 @@ const STROKE_CHECKS: Record<StrokeId, FaultId[]> = {
 const CUE_TEXT: Record<FaultId, { text: string; why: string; byStroke?: Partial<Record<StrokeId, string>> }> = {
   upright: {
     text: 'Tiefer in die Knie gehen',
-    why: 'Aus einer tiefen Position triffst du tiefe Bälle kontrolliert statt nur mit dem Arm.',
+    why: 'Kraft und Stabilität kommen aus den Beinen, dann muss der Arm weniger arbeiten.',
     byStroke: {
       bajada: 'Vor der Bajada tiefer laden und aus den Beinen nach vorn kommen',
       smash: 'Vor dem Absprung mehr in die Knie gehen',
@@ -184,12 +184,14 @@ const DRILLS: Record<StrokeId, Partial<Record<FaultId, string>> & { default: str
     'late-contact': 'Wand-Volleys: 3 × 20 Volleys gegen die Wand, Schläger schon vor dem Körper bereit. Fokus: „Treffen, bevor der Ball den Körper erreicht.“',
     'big-swing': 'Rücken-an-Glas-Volleys: mit dem Rücken 1 m vor der Scheibe stehen, der Partner füttert 30 Bälle. Fokus: „Nur blocken, kein Ausholen.“',
     upright: 'Tiefe Volleys: Partner füttert 20 Bälle auf Kniehöhe. Fokus: „Knie runter, nicht den Schläger.“',
+    'face-closed': 'Slice-Volleys auf Ziel: 20 Volleys ins hintere Drittel, Fläche leicht offen. Fokus: „Unter den Ball schneiden, flach halten.“',
     default: 'Volley-Ketten: 3 × 2 Minuten Volley-Volley mit dem Partner am Netz. Fokus: „Kurz, ruhig, vor dem Körper.“',
   },
   'backhand-volley': {
     'late-contact': 'Wand-Volleys Rückhand: 3 × 20, Schläger früh vor dem Körper. Fokus: „Ellbogen vor, Treffpunkt vor.“',
     'big-swing': 'Rücken-an-Glas-Volleys Rückhand: 30 Bälle, kein Ausholen. Fokus: „Blocken mit kurzem Slice.“',
     upright: 'Tiefe Rückhand-Volleys: 20 Bälle auf Kniehöhe. Fokus: „Mit den Beinen runter.“',
+    'face-closed': 'Rückhand-Slice-Volleys: 20 Bälle ins hintere Drittel, Fläche leicht offen. Fokus: „Kurz unter den Ball schneiden.“',
     default: 'Volley-Ketten Rückhand: 3 × 2 Minuten. Fokus: „Kurz, ruhig, vor dem Körper.“',
   },
   'bandeja-vibora': {
