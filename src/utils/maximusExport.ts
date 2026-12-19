@@ -1,4 +1,5 @@
 import type { ProgressEntry } from './progress';
+import { formatTimestamp } from './timeSync';
 import { strokeLabel } from './progress';
 
 /**
@@ -42,14 +43,24 @@ export function buildMaximusExport(entry: ProgressEntry): MaximusExport {
 
 export function buildMaximusText(entry: ProgressEntry): string {
   const ex = buildMaximusExport(entry);
+  if (entry.review) {
+    const when = formatTimestamp(entry.review.my.time);
+    const note = ex.stroke + ' · ' + when + ' · ' + (ex.cues[0] ?? 'Unklar');
+    const exercise = entry.pairs
+      ? '2 × 10 Ballpaare. Zweiter Ball frei. Bereit und im Feld zählen.'
+      : ex.drill;
+    const text = note + '\nÜbung: ' + exercise;
+    // The short note also fits a Maximus clip. Keep the full drill in JSON.
+    return text.length <= 200 ? text : text.slice(0, 199).replace(/\s+\S*$/, '') + '…';
+  }
   const lines = [`Wingotto ${ex.date} · ${ex.stroke}`];
-  if (ex.cues.length === 0) lines.push('Coach: Sieht gut aus, nichts Großes zu korrigieren.');
+  if (ex.cues.length === 0) lines.push('Keine bestätigte Auswertung.');
   ex.cues.forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   lines.push(`Übung: ${ex.drill}`);
   const m = ex.metrics;
   const fmt = (v: number | null, unit: string) => (v === null ? '–' : `${v}${unit}`);
   lines.push(
-    `Werte: Knie L ${fmt(m.kneeLeftDeg, '°')} / R ${fmt(m.kneeRightDeg, '°')}, Ellbogen ${fmt(m.elbowDeg, '°')}, Kontaktpunkt ${fmt(m.contactCm, ' cm')}`
+    `Werte: Knie L ${fmt(m.kneeLeftDeg, '°')} / R ${fmt(m.kneeRightDeg, '°')}, Ellbogen ${fmt(m.elbowDeg, '°')}, Handgelenk vor Schulter (geschätzt) ${fmt(m.contactCm, ' cm')}`
   );
   return lines.join('\n');
 }

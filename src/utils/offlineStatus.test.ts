@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deriveOfflineReadiness, resolveAppAssetUrl } from './offlineStatus';
@@ -38,4 +41,45 @@ test('deriveOfflineReadiness returns offline-ready only when SW, WASM, and model
     deriveOfflineReadiness({ swActive: false, wasmCached: false, modelCached: false }, false, false),
     'unsupported'
   );
+});
+
+test('production base stays /wingotto/ and activation preserves other apps on this origin', async () => {
+  assert.match(readFileSync('vite.config.ts', 'utf8'), /base:\s*['"]\/wingotto\/['"]/);
+  const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8'));
+  for (const field of ['id', 'start_url', 'scope']) assert.equal(manifest[field], '/wingotto/');
+  const removed: string[] = [];
+  const scope = 'https://example.test/wingotto/';
+  let activation: Promise<unknown> | null = null;
+  type Activate = (event: { waitUntil: (work: Promise<unknown>) => void }) => void;
+  const handlers: Record<string, Activate> = {};
+  runInNewContext(readFileSync('public/sw.js', 'utf8'), {
+    URL,
+    self: {
+      registration: { scope },
+      clients: { claim: async () => {}, matchAll: async () => [] },
+      addEventListener: (name: string, handler: Activate) => {
+        handlers[name] = handler;
+      },
+    },
+    caches: {
+      keys: async () => [
+        'wingotto-shell-v1',
+        'wingotto-ml-v1',
+        'wingotto-training',
+        'other-shell-v3',
+        'other-app',
+      ],
+      delete: async (name: string) => {
+        removed.push(name);
+      },
+      open: async () => ({ match: async () => true }),
+    },
+  });
+  handlers.activate({
+    waitUntil(work) {
+      activation = work;
+    },
+  });
+  await activation;
+  assert.deepEqual(removed.sort(), ['wingotto-ml-v1', 'wingotto-shell-v1']);
 });

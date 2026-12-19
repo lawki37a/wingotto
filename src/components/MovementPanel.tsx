@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { Activity, Info, Loader2 } from 'lucide-react';
 import type { MovementCue, MovementSummary } from '../utils/movement';
 
 interface MovementPanelProps {
@@ -21,16 +21,16 @@ const ROWS: {
   help: string;
   value: (s: MovementSummary) => string;
 }[] = [
-  { label: 'Playing height', help: 'Average knee angle. Lower = playing lower', value: (s) => fmt(s.avgKneeBend, '°') },
-  { label: 'Deepest knee bend', help: 'Lowest point reached', value: (s) => fmt(s.lowestKneeBend, '°') },
-  { label: 'Stance width', help: 'Distance between feet, in shoulder widths', value: (s) => fmt(s.avgStanceWidth, '×', 2) },
-  { label: 'Footwork activity', help: 'Hip movement, in torso lengths per second', value: (s) => fmt(s.footworkActivity, '', 2) },
+  { label: 'Kniewinkel', help: 'Durchschnitt', value: (s) => fmt(s.avgKneeBend, '°') },
+  { label: 'Tiefste Beugung', help: 'Kleinster Winkel', value: (s) => fmt(s.lowestKneeBend, '°') },
+  { label: 'Standbreite', help: 'In Schulterbreiten', value: (s) => fmt(s.avgStanceWidth, '×', 2) },
+  { label: 'Hüftbewegung', help: 'Rumpflängen pro Sekunde', value: (s) => fmt(s.footworkActivity, '', 2) },
   {
     label: 'Split steps',
-    help: 'Small two-footed hops (estimated)',
+    help: 'Kleine Sprünge, geschätzt',
     value: (s) => (s.usableSamples >= 5 ? `${s.splitStepTimes.length}` : '--'),
   },
-  { label: 'Seconds analysed', help: 'Frames where the whole body was visible', value: (s) => fmt(s.durationSec, ' s', 1) },
+  { label: 'Dauer', help: 'Auswertbares Zeitfenster', value: (s) => fmt(s.durationSec, ' s', 1) },
 ];
 
 export const MovementPanel: React.FC<MovementPanelProps> = ({
@@ -47,25 +47,25 @@ export const MovementPanel: React.FC<MovementPanelProps> = ({
       data-testid="movement-panel"
       className="bg-[#121824] border border-[#1F2937] rounded-xl overflow-hidden"
     >
-      <div className="px-4 py-3 border-b border-[#1F2937] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-2 py-3 border-b border-[#1F2937] flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-lg font-bold tracking-wide text-[#F3F5F8]">Movement</h2>
+          <h2 className="font-display text-lg font-bold tracking-wide text-[#F3F5F8]">Bewegung</h2>
           <p className="text-xs text-[#94A3B8]">
-            Scans the A-B loop (or the whole clip if it is short, or 6 s around the playhead) on both videos.
+            Für deinen Clip gilt die A–B-Schleife. Sonst wird ein kurzer Clip ganz oder eine Szene rund um das aktuelle Bild analysiert.
           </p>
         </div>
         <button
           type="button"
           disabled={!hasAnyVideo || isAnalyzing}
           onClick={onAnalyze}
-          className="min-h-[40px] px-3.5 rounded-lg bg-[#19283B] hover:bg-[#223650] border border-[#38BDF8]/50 text-xs font-semibold text-[#E0F2FE] flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          className="min-h-[40px] px-2.5 rounded-lg bg-[#19283B] hover:bg-[#223650] border border-[#38BDF8]/50 text-xs font-semibold text-[#E0F2FE] flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
         >
           {isAnalyzing ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[#38BDF8]" aria-hidden="true" />
           ) : (
             <Activity className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
           )}
-          <span>{isAnalyzing ? 'Analysing…' : 'Analyse movement'}</span>
+          <span>{isAnalyzing ? 'Prüfe …' : 'Bewegung prüfen'}</span>
         </button>
       </div>
 
@@ -74,44 +74,40 @@ export const MovementPanel: React.FC<MovementPanelProps> = ({
           <table className="w-full text-sm" data-testid="movement-table">
             <thead>
               <tr className="text-[11px] text-[#94A3B8] text-left">
-                <th className="px-4 py-2 font-medium">Measure</th>
-                <th className="px-3 py-2 font-medium text-right text-[#C6F135]">You</th>
-                <th className="px-4 py-2 font-medium text-right text-[#38BDF8]">Pro</th>
+                <th className="px-2 py-2 font-medium">Wert</th>
+                <th className="px-2 py-2 font-medium text-right text-[#C6F135]">Ich</th>
+                <th className="px-2 py-2 font-medium text-right text-[#38BDF8]">Vergl.</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1F2937]">
               {ROWS.map((row) => (
                 <tr key={row.label}>
-                  <td className="px-4 py-2">
+                  <td className="px-2 py-2">
                     <div className="text-[#E2E8F0] font-medium">{row.label}</div>
                     <div className="text-[11px] text-[#64748B]">{row.help}</div>
                   </td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums text-[#F3F5F8]">
+                  <td className="px-2 py-2 text-right font-mono tabular-nums text-[#F3F5F8]">
                     {my ? row.value(my) : '--'}
                   </td>
-                  <td className="px-4 py-2 text-right font-mono tabular-nums text-[#F3F5F8]">
+                  <td className="px-2 py-2 text-right font-mono tabular-nums text-[#F3F5F8]">
                     {pro ? row.value(pro) : '--'}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="border-t lg:border-t-0 lg:border-l border-[#1F2937] px-4 py-3 space-y-2.5">
+          <div className="border-t lg:border-t-0 lg:border-l border-[#1F2937] px-2 py-3 space-y-2.5">
             {cues.length === 0 ? (
               <p className="text-xs text-[#94A3B8]">
-                Analyse both videos to get footwork advice. The whole body needs to be in frame.
+                Zeige den ganzen Körper für einen Vergleich.
               </p>
             ) : (
               cues.map((cue) => (
                 <div key={cue.id} className="flex items-start gap-2">
-                  {cue.tone === 'good' ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#4ADE80]" aria-hidden="true" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#FBBF24]" aria-hidden="true" />
-                  )}
+                  <Info className="w-4 h-4 shrink-0 mt-0.5 text-slate-400" aria-hidden="true"/>
                   <p
                     data-testid={`movement-cue-${cue.id}`}
-                    className={`text-xs sm:text-sm font-semibold leading-snug ${cue.tone === 'good' ? 'text-[#4ADE80]' : 'text-[#FBBF24]'}`}
+                    className={`text-xs sm:text-sm font-semibold leading-snug ${cue.tone === 'good' ? 'text-[#4ADE80]' : 'text-slate-300'}`}
                   >
                     {cue.headline}
                   </p>

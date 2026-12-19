@@ -1,3 +1,4 @@
+import { seekDecoded, armMoved } from './videoEvidence';
 import type { ABLoopState, Handedness, NormalizedLandmark, PlayerSlot, RoiBox } from '../types/padel';
 import { extractBiomechanics, POSE_LANDMARK, type ExtractOptions } from './biomechanics';
 import { getDemoPoseForTime } from './demoClips';
@@ -19,12 +20,7 @@ export function computeScanWindow(
   const safeDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
   if (safeDur <= 0) return { start: 0, end: 0 };
 
-  if (
-    abLoop &&
-    abLoop.pointA !== null &&
-    abLoop.pointB !== null &&
-    abLoop.pointB > abLoop.pointA + 0.1
-  ) {
+  if (abLoop && abLoop.pointA !== null && abLoop.pointB !== null && abLoop.pointB > abLoop.pointA + 0.1) {
     return {
       start: Math.max(0, Math.min(safeDur, abLoop.pointA)),
       end: Math.max(0, Math.min(safeDur, abLoop.pointB)),
@@ -57,8 +53,7 @@ export function scoreContactFrame(
   const contactCm = metrics.contactPointCm;
   if (contactCm === null) return Number.NEGATIVE_INFINITY;
 
-  const wristIdx =
-    handedness === 'right' ? POSE_LANDMARK.RIGHT_WRIST : POSE_LANDMARK.LEFT_WRIST;
+  const wristIdx = handedness === 'right' ? POSE_LANDMARK.RIGHT_WRIST : POSE_LANDMARK.LEFT_WRIST;
 
   let swingVelocityBonus = 0;
   if (prevLandmarks && prevLandmarks[wristIdx] && landmarks[wristIdx]) {
@@ -69,8 +64,7 @@ export function scoreContactFrame(
   }
 
   // Deeper knee flexion slightly rewards athletic impact moments over upright standing frames
-  const stanceBonus =
-    metrics.kneeBend !== null ? Math.max(0, (175 - metrics.kneeBend) * 0.12) : 0;
+  const stanceBonus = metrics.kneeBend !== null ? Math.max(0, (175 - metrics.kneeBend) * 0.12) : 0;
 
   // Overheads (bandeja, víbora, smash) are hit high: reward the wrist rising above the shoulders
   let heightBonus = 0;
@@ -105,26 +99,10 @@ export function findPeakContactTimestamp(samples: ContactSample[]): number | nul
   return best ? Number(best.timeSec.toFixed(3)) : null;
 }
 
-export function seekVideoOnce(video: HTMLVideoElement, targetSec: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (Math.abs(video.currentTime - targetSec) < 0.005) {
-      resolve();
-      return;
-    }
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      video.removeEventListener('seeked', finish);
-      resolve();
-    };
-    video.addEventListener('seeked', finish, { once: true });
-    video.currentTime = targetSec;
-    setTimeout(finish, 350);
-  });
-}
+export const seekVideoOnce = seekDecoded;
 
 export interface DetectPeakContactParams {
+  signal?: AbortSignal;
   video: HTMLVideoElement | null;
   slot: PlayerSlot;
   isDemo: boolean;
@@ -149,13 +127,16 @@ export async function detectPeakContactInVideo({
   roi,
   handedness,
   abLoop,
+  signal,
   contactStyle = 'volley',
 }: DetectPeakContactParams): Promise<number | null> {
   const effectiveDuration =
     video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
 
-  const { start, end } = computeScanWindow(currentTime, effectiveDuration, abLoop);
-  if (end <= start + 0.05) return currentTime;
+  const { start, end } = isDemo
+    ? computeScanWindow(currentTime, effectiveDuration, abLoop)
+    : { start: Math.max(0, currentTime - 0.65), end: Math.min(effectiveDuration, currentTime + 0.65) };
+  if (end <= start + 0.05) return null;
 
   const samples: ContactSample[] = [];
   let prevLandmarks: NormalizedLandmark[] | null = null;
@@ -176,12 +157,16 @@ export async function detectPeakContactInVideo({
   const landmarker = await poseEngine.ensureLoaded();
   if (!landmarker) return null;
 
-  const steps = 20;
+  const steps = 12;
+  let moving = false;
+  let first: NormalizedLandmark[] | null = null;
   for (let i = 0; i <= steps; i++) {
     const t = start + ((end - start) * i) / steps;
-    await seekVideoOnce(video, t);
+    await seekVideoOnce(video, t, signal);
     const pose = poseEngine.detectPoseFromVideo(video, roi);
     const lm = pose?.landmarks ?? null;
+    if (lm && first && armMoved(first, lm, handedness, pose!.aspectRatio)) moving = true;
+    first ??= lm;
     const score = scoreContactFrame(lm, prevLandmarks, handedness, {
       worldLandmarks: pose?.worldLandmarks ?? null,
       aspectRatio: pose?.aspectRatio ?? null,
@@ -191,5 +176,5 @@ export async function detectPeakContactInVideo({
     prevLandmarks = lm;
   }
 
-  return findPeakContactTimestamp(samples);
+  return moving ? findPeakContactTimestamp(samples) : null;
 }

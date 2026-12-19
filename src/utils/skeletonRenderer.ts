@@ -158,7 +158,7 @@ export function drawPoseOverlay({
     ctx.stroke();
 
     // Small technical label above ROI
-    const label = draftRoi ? 'Release to lock player' : 'Tracked Player ROI';
+    const label = draftRoi ? 'Zum Markieren loslassen' : 'Spielerausschnitt';
     ctx.font = `600 ${Math.round(11 * s)}px "Plus Jakarta Sans", sans-serif`;
     const labelW = ctx.measureText(label).width + 12 * s;
     const labelH = 20 * s;
@@ -320,9 +320,9 @@ export function drawPoseOverlay({
     ctx.fillText(text, bx + padX, by + 13 * s);
   };
 
-  if (isVisible(rWristLm) && (metrics.racketOrientation || metrics.contactPointCm !== null)) {
+  if (isVisible(rWristLm) && metrics.contactPointCm !== null) {
     const p = toCanvas(rWristLm);
-    const facePart = metrics.racketOrientation ?? '';
+    const facePart = 'Hand ≈';
     const cmPart =
       metrics.contactPointCm !== null
         ? `${metrics.contactPointCm >= 0 ? '+' : ''}${metrics.contactPointCm}cm`

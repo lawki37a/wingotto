@@ -1,82 +1,63 @@
+import type { PairResult } from './practice';
 import type { BiomechanicsMetrics } from '../types/padel';
-import type { CoachPlan, FaultId, StrokeId } from './coach';
+import type { CoachPlan, StrokeId } from './coach';
 import { getStroke } from './coach';
-
-/**
- * Offline progress log: one small entry per analysed clip (no video), kept per stroke in
- * localStorage so the coach view can answer "was my main mistake last time fixed this time?".
- */
-
-export interface ProgressMetrics {
-  kneeLeftDeg: number | null;
-  kneeRightDeg: number | null;
-  elbowDeg: number | null;
-  contactCm: number | null;
-  shoulderTiltDeg: number | null;
-}
+import { baseline, sameRep, validReview, type Review } from './review';
 
 export interface ProgressEntry {
   id: string;
-  /** ISO timestamp of the analysis */
   createdAt: string;
   stroke: StrokeId;
   clipName: string | null;
   proClipName: string | null;
-  mainFault: FaultId | null;
-  mainFaultText: string | null;
   cues: string[];
   drill: string;
-  severities: Partial<Record<FaultId, number>>;
-  metrics: ProgressMetrics;
+  metrics: {
+    kneeLeftDeg: number | null;
+    kneeRightDeg: number | null;
+    elbowDeg: number | null;
+    contactCm: number | null;
+    shoulderTiltDeg: number | null;
+  };
+  // Older local entries stay readable, but cannot be reclassified as confirmed.
+  review?: Review;
+  reason?: string;
+  pairs?: PairResult[];
 }
-
-export type ProgressVerdict = 'fixed' | 'better' | 'same' | 'worse' | 'unknown';
-
-export interface ProgressComparison {
-  previous: ProgressEntry;
-  fault: FaultId;
-  faultText: string;
-  verdict: ProgressVerdict;
-}
-
+export type VerifiedEntry = ProgressEntry & { review: Review };
 export interface KeyValueStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }
-
 export const PROGRESS_STORAGE_KEY = 'wingotto.progress.v1';
-export const MAX_ENTRIES_PER_STROKE = 30;
-
-export function toProgressMetrics(m: BiomechanicsMetrics): ProgressMetrics {
-  return {
-    kneeLeftDeg: m.leftKneeBend,
-    kneeRightDeg: m.rightKneeBend,
-    elbowDeg: m.racketElbowAngle,
-    contactCm: m.contactPointCm,
-    shoulderTiltDeg: m.shoulderTilt,
-  };
-}
+export const MAX_ENTRIES_PER_STROKE = 150;
 
 export function createProgressEntry(
   plan: CoachPlan,
-  metrics: BiomechanicsMetrics,
+  m: BiomechanicsMetrics,
   clipName: string | null,
   proClipName: string | null,
-  now: Date = new Date()
+  now = new Date(),
+  review?: Review
 ): ProgressEntry {
-  const main = plan.cues[0] ?? null;
   return {
-    id: `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    id: now.getTime().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
     createdAt: now.toISOString(),
     stroke: plan.stroke,
     clipName,
     proClipName,
-    mainFault: main?.faultId ?? null,
-    mainFaultText: main?.text ?? null,
-    cues: plan.cues.map((c) => c.text),
+    cues: plan.hasData && plan.cue ? [plan.cue] : [],
     drill: plan.drill,
-    severities: plan.severities,
-    metrics: toProgressMetrics(metrics),
+    reason: plan.reason,
+    review,
+    pairs: plan.pairTest ? [] : undefined,
+    metrics: {
+      kneeLeftDeg: m.leftKneeBend,
+      kneeRightDeg: m.rightKneeBend,
+      elbowDeg: m.racketElbowAngle,
+      contactCm: m.contactPointCm,
+      shoulderTiltDeg: m.shoulderTilt,
+    },
   };
 }
 
@@ -88,70 +69,75 @@ function getDefaultStore(): KeyValueStore | null {
   }
 }
 
-export function loadProgress(store: KeyValueStore | null = getDefaultStore()): ProgressEntry[] {
-  if (!store) return [];
+export function loadProgress(store = getDefaultStore()): ProgressEntry[] {
   try {
-    const raw = store.getItem(PROGRESS_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? (parsed as ProgressEntry[]) : [];
+    const raw = JSON.parse(store?.getItem(PROGRESS_STORAGE_KEY) ?? '[]');
+    return Array.isArray(raw) ? raw.filter((e) => e?.id && e.stroke && e.createdAt) : [];
   } catch {
     return [];
   }
 }
 
-/** Newest first, for one stroke. */
-export function entriesForStroke(entries: ProgressEntry[], stroke: StrokeId): ProgressEntry[] {
+export function entriesForStroke(entries: ProgressEntry[], stroke: StrokeId): VerifiedEntry[] {
   return entries
-    .filter((e) => e.stroke === stroke)
+    .filter((e): e is VerifiedEntry => e.stroke === stroke && !!e.review)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Adds an entry and trims each stroke to its newest MAX_ENTRIES_PER_STROKE. Returns the new list. */
-export function saveProgressEntry(
-  entry: ProgressEntry,
-  store: KeyValueStore | null = getDefaultStore()
-): ProgressEntry[] {
-  const all = [entry, ...loadProgress(store).filter((e) => e.id !== entry.id)];
-  const kept: ProgressEntry[] = [];
-  const counts = new Map<StrokeId, number>();
-  for (const e of all.sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    const n = counts.get(e.stroke) ?? 0;
-    if (n >= MAX_ENTRIES_PER_STROKE) continue;
-    counts.set(e.stroke, n + 1);
-    kept.push(e);
+/** Explicit saves only. Re-marking a contact updates the same rep, even with a new reference. */
+export function saveProgressEntry(entry: VerifiedEntry, store = getDefaultStore()): ProgressEntry[] | null {
+  if (!store || !validReview(entry.review, entry.stroke) || !entry.cues.length) return null;
+  const old = loadProgress(store);
+  const duplicate = old.find((e) => e.review && sameRep(e.review.my, entry.review.my));
+  const saved = duplicate
+    ? {
+        ...entry,
+        id: duplicate.id,
+        createdAt: duplicate.createdAt,
+        pairs: entry.pairs && duplicate.cues[0] === entry.cues[0] ? (duplicate.pairs ?? []) : entry.pairs,
+      }
+    : entry;
+  const counts = new Map<string, number>();
+  const all = [saved, ...old.filter((e) => e.id !== saved.id)].filter((e) => {
+    const count = counts.get(e.stroke) ?? 0;
+    counts.set(e.stroke, count + 1);
+    return count < MAX_ENTRIES_PER_STROKE;
+  });
+  try {
+    store.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(all));
+    return all;
+  } catch {
+    return null;
   }
-  if (store) {
-    try {
-      store.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(kept));
-    } catch {
-      // Storage full or blocked (private mode): progress just isn't kept
-    }
-  }
-  return kept;
 }
 
-/**
- * Compares the current analysis with the previous one of the same stroke, on the previous
- * clip's main mistake. Severity <= 0 means within the pro's range.
- */
-export function compareWithPrevious(
-  current: CoachPlan,
-  previous: ProgressEntry | undefined
-): ProgressComparison | null {
-  if (!previous || !previous.mainFault || previous.stroke !== current.stroke) return null;
-  const fault = previous.mainFault;
-  const before = previous.severities[fault];
-  const now = current.severities[fault];
-  let verdict: ProgressVerdict = 'unknown';
-  if (typeof before === 'number' && typeof now === 'number') {
-    if (now <= 0) verdict = 'fixed';
-    else if (now < before - 0.15) verdict = 'better';
-    else if (now > before + 0.15) verdict = 'worse';
-    else verdict = 'same';
-  }
-  return { previous, fault, faultText: previous.mainFaultText ?? fault, verdict };
+export function compareWithPrevious(current: VerifiedEntry, history: VerifiedEntry[]) {
+  const key = baseline(current.review);
+  if (!key) return null;
+  return history.filter(
+    (e) =>
+      e.stroke === current.stroke && !sameRep(current.review.my, e.review.my) && baseline(e.review) === key
+  );
 }
 
 export function strokeLabel(stroke: StrokeId): string {
   return getStroke(stroke).label;
+}
+
+export function recordPractice(
+  id: string,
+  pairs: PairResult[],
+  store = getDefaultStore()
+): ProgressEntry[] | null {
+  if (!store || pairs.length > 20) return null;
+  const all = loadProgress(store);
+  const target = all.find((e) => e.id === id);
+  if (!target?.review || !target.pairs) return null;
+  target.pairs = pairs;
+  try {
+    store.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(all));
+    return all;
+  } catch {
+    return null;
+  }
 }

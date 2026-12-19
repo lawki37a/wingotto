@@ -8,10 +8,10 @@ interface ShortcutsDialogProps {
 
 const SHORTCUTS = [
   { keys: 'Space', action: 'Play / Pause both videos together' },
-  { keys: 'C', action: 'Auto-Sync Contact (jump to peak swing/contact frame)' },
-  { keys: ', / .', action: 'Synced frame step (-1 frame / +1 frame at 30fps)' },
-  { keys: 'A / D', action: 'Nudge My Video (-1f / +1f) · Hold Shift for ±0.5s' },
-  { keys: 'J / L', action: 'Nudge Pro Reference (-1f / +1f) · Hold Shift for ±0.5s' },
+  { keys: 'C', action: 'Vorschlag nach Armbewegung' },
+  { keys: ', / .', action: 'Synced frame step (-17 ms / +17 ms)' },
+  { keys: 'A / D', action: 'Nudge My Video (-17 ms / +17 ms) · Hold Shift for ±0.5s' },
+  { keys: 'J / L', action: 'Nudge Pro Reference (-17 ms / +17 ms) · Hold Shift for ±0.5s' },
   { keys: '[ / ]', action: 'Set A-B loop start (A) and end (B) markers' },
   { keys: 'S', action: 'Toggle pose skeleton overlay on/off' },
 ];

@@ -1,4 +1,4 @@
-import type { Handedness } from '../types/padel';
+import type { Handedness, RoiBox } from '../types/padel';
 import type { StrokeId } from './coach';
 
 /**
@@ -12,6 +12,10 @@ export interface ProClipRecord {
   blob: Blob;
   handedness: Handedness;
   savedAt: string;
+  fileId?: string;
+  kind?: 'personal' | 'example';
+  crop?: RoiBox | null;
+  time?: number;
 }
 
 const DB_NAME = 'wingotto';

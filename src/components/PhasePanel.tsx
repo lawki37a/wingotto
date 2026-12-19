@@ -58,7 +58,7 @@ function MarkCell({
         className="min-h-[36px] px-2.5 rounded-md bg-[#0B0F17] border border-[#2A364B] hover:border-[#475569] text-xs font-mono tabular-nums text-[#E2E8F0] disabled:opacity-40 cursor-pointer whitespace-nowrap"
         style={time !== null ? { borderColor: accent, color: accent } : undefined}
       >
-        {time !== null ? formatTimestamp(time) : `Set ${label}`}
+        {time !== null ? formatTimestamp(time) : `Markieren · ${label}`}
       </button>
       {time !== null && (
         <button
@@ -85,14 +85,14 @@ export const PhasePanel: React.FC<PhasePanelProps> = ({
 }) => {
   return (
     <section
-      aria-label="Stroke phases"
+      aria-label="Schlagphasen"
       data-testid="phase-panel"
       className="bg-[#121824] border border-[#1F2937] rounded-xl overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-[#1F2937] flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-display text-lg font-bold tracking-wide text-[#F3F5F8]">Stroke phases</h2>
+        <h2 className="font-display text-lg font-bold tracking-wide text-[#F3F5F8]">Schlagphasen</h2>
         <p className="text-xs text-[#94A3B8]">
-          Pause each video on the moment, press Set, then compare you and the pro at the same point of the stroke.
+          Pausiere jede Aufnahme und markiere den gleichen Moment. Die Winkel sind Schätzungen.
         </p>
       </div>
       <div className="divide-y divide-[#1F2937]">
@@ -111,7 +111,7 @@ export const PhasePanel: React.FC<PhasePanelProps> = ({
               <MarkCell
                 slot="my"
                 phase={phase.id}
-                label="You"
+                label="Ich"
                 time={myMarks[phase.id]?.timeSec ?? null}
                 enabled={hasMy}
                 accent="#C6F135"
@@ -121,7 +121,7 @@ export const PhasePanel: React.FC<PhasePanelProps> = ({
               <MarkCell
                 slot="pro"
                 phase={phase.id}
-                label="Pro"
+                label="Vergleich"
                 time={proMarks[phase.id]?.timeSec ?? null}
                 enabled={hasPro}
                 accent="#38BDF8"
@@ -132,11 +132,11 @@ export const PhasePanel: React.FC<PhasePanelProps> = ({
                 type="button"
                 disabled={!myMarks[phase.id] && !proMarks[phase.id]}
                 onClick={() => onJump(phase.id)}
-                aria-label={`Show both videos at ${phase.label}`}
+                aria-label={`Beide zeigen videos at ${phase.label}`}
                 className="min-h-[36px] px-2.5 rounded-md bg-[#19283B] hover:bg-[#223650] border border-[#38BDF8]/40 text-xs font-semibold text-[#E0F2FE] flex items-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap justify-self-start"
               >
                 <Play className="w-3 h-3" aria-hidden="true" />
-                <span>Show both</span>
+                <span>Beide zeigen</span>
               </button>
               <div className="flex items-start gap-2">
                 <ToneIcon tone={verdict.tone} />
