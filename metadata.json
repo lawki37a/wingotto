@@ -1,6 +1,6 @@
 {
-  "name": "Padel Movement Compare",
+  "name": "Wingotto",
   "description": "100% client-side, offline-capable padel biomechanics and side-by-side technique comparison tool with local MediaPipe pose tracking.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
