@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Trash2, Upload } from 'lucide-react';
 import type { Handedness } from '../types/padel';
-import { advise, describe, examplesFor, KINDS, type Advice } from './advice';
+import { advise, asGroup, cueFor, groupInfo, groupOf, GROUPS, type Group as ShotGroup } from './advice';
 import { follow as followClip, lookForPlayers, newClip, type Clip } from './analyse';
 import { loadModels, pickBySocks, pickMostVisible } from './clipReader';
 import { loadPros, removePro, savePro, type ProClip } from './library';
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
-import { ShotLoop } from './ShotLoop';
-import { findProShots, findShots, guessSettings, SLOW_MOTION, type ProSettings, type Shot, type ShotKind, type Side } from './shots';
+import { GroupSelect, ShotBrowser, type MyShot } from './ShotBrowser';
+import { findProShots, findShots, guessSettings, SLOW_MOTION, type ProSettings, type Shot } from './shots';
 
 const HAND_KEY = 'wingotto.myHandedness';
 
@@ -30,6 +30,8 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   const [error, setError] = useState('');
   const job = useRef<AbortController | null>(null);
   const stop = useRef(false);
+  /** Hand and speed the person already set for a pro clip, kept when it is read again */
+  const known = useRef(new Map<string, ProSettings>());
 
   useEffect(() => {
     loadPros()
@@ -74,7 +76,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
           () => stop.current
         );
         if (!samples.some((s) => s.landmarks)) throw new Error('Player lost');
-        const settings = guessSettings(samples);
+        const settings = known.current.get(clip.id) ?? guessSettings(samples);
         const shots = group === 'me' ? findShots(samples, withHand) : findProShots(samples, settings);
         change(group, clip.id, { samples, shots, state: 'done', progress: 1 });
         if (group === 'pro') {
@@ -119,9 +121,8 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   }, []);
 
   const add = useCallback(
-    (group: Group, files: File[]) => {
-      if (!files.length) return;
-      const clips = files.map(newClip);
+    (group: Group, clips: Clip[]) => {
+      if (!clips.length) return;
       const earlier = group === 'me' ? mine : [];
       if (group === 'me') setMine((all) => [...all, ...clips]);
       else setIncoming(clips);
@@ -195,6 +196,13 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     removePro(id).catch(() => setError('This pro clip could not be removed.'));
   };
 
+  /** Clips read by the first version, which did not look for the ball */
+  const oldPros = pros.filter((p) => !p.samples.some((x) => x.balls));
+  const readAgain = () => {
+    for (const p of oldPros) known.current.set(p.id, p.settings);
+    add('pro', oldPros.map((p) => ({ ...newClip(new File([p.blob], p.name, { type: p.blob.type })), id: p.id })));
+  };
+
   const myShots = useMemo(() => mine.flatMap((c) => c.shots), [mine]);
   const proShots = useMemo(() => pros.flatMap((p) => p.shots), [pros]);
   const [wanted, setWanted] = useState<MaximusKey[]>(focusFromLink);
@@ -204,6 +212,15 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     return () => window.removeEventListener('hashchange', read);
   }, []);
   const results = useMemo(() => sortByFocus(advise(myShots, proShots), wanted), [myShots, proShots, wanted]);
+  const browse = useMemo<MyShot[]>(
+    () => mine.flatMap((c) => c.shots.map((shot) => ({ key: `${c.id} ${shot.time}`, clipId: c.id, clipName: c.name, url: c.url, shot }))),
+    [mine]
+  );
+  const [picked, setPicked] = useState<ShotGroup | 'all'>('all');
+  const [selected, setSelected] = useState('');
+  // A kind can disappear when its last shot gets another name.
+  const shownGroup = picked !== 'all' && results.some((r) => r.group === picked) ? picked : 'all';
+  const first = results.find((r) => r.fix.length);
   const working = busy ? [...mine, ...incoming].find((c) => c.state === 'looking' || c.state === 'following') : null;
   const proUrls = useProUrls(pros);
 
@@ -225,12 +242,12 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               </p>
               {wanted.length > 0 && (
                 <p className="text-[#CBD5E1] max-w-[60ch]">
-                  Your issues in Maximus: <strong>{wanted.map((k) => MAXIMUS_FOCUS[k].label).join(', ')}</strong>. Film those shots if you can.
+                  Your issues in Maximus: <strong>{wanted.map((k) => MAXIMUS_FOCUS[k]).join(', ')}</strong>. Film those shots if you can.
                 </p>
               )}
             </>
           )}
-          <Pick label={mine.length ? 'Add more videos of me' : 'Choose my videos'} main={!mine.length} disabled={busy} onFiles={(f) => add('me', f)} />
+          <Pick label={mine.length ? 'Add more videos of me' : 'Choose my videos'} main={!mine.length} disabled={busy} onFiles={(f) => add('me', f.map(newClip))} />
           <div className="flex items-center gap-2 text-sm text-[#CBD5E1]">
             I play with my
             {(['right', 'left'] as const).map((h) => (
@@ -276,13 +293,50 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
           </section>
         )}
 
-        {results.map((r, i) => (
-          <Result key={r.kind} advice={r} first={i === 0} mine={mine} pros={pros} proUrls={proUrls} />
-        ))}
+        {browse.length > 0 && (
+          <>
+            {first && (
+              <section className="space-y-2">
+                <p className="text-sm text-[#94A3B8]">Your main point</p>
+                <h1 className="text-2xl font-bold leading-tight text-balance">{cueFor(first.fix[0].rule, first.group, hand)}</h1>
+                <button
+                  type="button"
+                  className="tool"
+                  onClick={() => {
+                    setPicked(first.group);
+                    setSelected('');
+                  }}
+                >
+                  Show my {(first.shots > 1 ? groupInfo(first.group).plural : groupInfo(first.group).label).toLowerCase()}
+                </button>
+              </section>
+            )}
+            <ShotBrowser
+              shots={browse}
+              pros={pros.flatMap((p) => p.shots.map((shot) => ({ url: proUrls.get(p.id)!, shot })))}
+              results={results}
+              hand={hand}
+              group={shownGroup}
+              selected={selected}
+              onGroup={(g) => {
+                setPicked(g);
+                setSelected('');
+              }}
+              onSelect={setSelected}
+              onRename={(s, g) => {
+                editShots('me', s.clipId, (all) => all.map((x) => (x.time === s.shot.time ? { ...x, ...asGroup(g) } : x)));
+                // Stay with this shot under its new name.
+                if (picked !== 'all') setPicked(g);
+                setSelected(s.key);
+              }}
+              onRemove={(s) => editShots('me', s.clipId, (all) => all.filter((x) => x.time !== s.shot.time))}
+            />
+          </>
+        )}
         {!busy && results.length > 0 && (
           <div className="space-y-2">
             <a
-              href={maximusLink(results, myShots)}
+              href={maximusLink(results, hand)}
               target="_blank"
               rel="noopener"
               className="w-full min-h-[56px] rounded-xl px-4 font-semibold flex items-center justify-center gap-2 bg-[#C6F135] text-[#0B0F17]"
@@ -298,16 +352,14 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
           </p>
         )}
 
-        {mine.map((c) => (
-          <ClipCard
-            key={c.id}
-            clip={c}
-            question="Tap yourself"
-            busy={busy}
-            onChoose={(i) => choose('me', c, i)}
-            onEdit={(edit) => editShots('me', c.id, edit)}
-          />
-        ))}
+        {mine.length > 0 && (
+          <details className="border-t border-[#1F2937] pt-2" open={mine.some((c) => c.state === 'nobody' || c.state === 'failed') || undefined}>
+            <summary className="min-h-[44px] flex items-center font-semibold cursor-pointer">My videos: did it follow me?</summary>
+            {mine.map((c) => (
+              <ClipCard key={c.id} clip={c} question="Tap yourself" busy={busy} onChoose={(i) => choose('me', c, i)} />
+            ))}
+          </details>
+        )}
 
         <section className="space-y-3 border-t border-[#1F2937] pt-6">
           <h2 className="text-xl font-bold">Pro examples</h2>
@@ -315,14 +367,19 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
             Add short clips of pros. Wingotto sorts them by shot, keeps them on this phone and compares you with them every time.
           </p>
           <ul className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1 text-sm">
-            {KINDS.map((k) => (
+            {GROUPS.filter((k) => k.id !== 'overhead').map((k) => (
               <li key={k.id} className="flex justify-between border-b border-[#1F2937] py-1.5">
                 {k.plural}
-                <span className="tabular-nums text-[#CBD5E1]">{proShots.filter((s) => s.kind === k.id).length}</span>
+                <span className="tabular-nums text-[#CBD5E1]">{proShots.filter((s) => groupOf(s) === k.id).length}</span>
               </li>
             ))}
           </ul>
-          <Pick label="Add pro videos" disabled={busy} onFiles={(f) => add('pro', f)} />
+          {oldPros.length > 0 && !busy && (
+            <button type="button" className="tool" onClick={readAgain}>
+              Read my {oldPros.length === 1 ? 'pro clip' : `${oldPros.length} pro clips`} again, now with the ball
+            </button>
+          )}
+          <Pick label="Add pro videos" disabled={busy} onFiles={(f) => add('pro', f.map(newClip))} />
           {incoming
             .filter((c) => !pros.some((p) => p.id === c.id))
             .map((c) => (
@@ -357,15 +414,15 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
                     <div className="space-y-2">
                       <p className="text-sm text-[#CBD5E1]">This clip shows</p>
                       <div className="flex flex-wrap gap-2">
-                        {KINDS.map((k) => (
+                        {GROUPS.map((k) => (
                           <button
                             key={k.id}
                             type="button"
                             className="tool"
-                            aria-pressed={p.shots.every((s) => s.kind === k.id)}
-                            onClick={() => updatePro({ ...p, shots: p.shots.map((s) => ({ ...s, kind: k.id })) })}
+                            aria-pressed={p.shots.every((s) => groupOf(s) === k.id)}
+                            onClick={() => updatePro({ ...p, shots: p.shots.map((s) => ({ ...s, ...asGroup(k.id) })) })}
                           >
-                            {k.plural}
+                            {k.id === 'overhead' ? 'Overheads' : k.plural}
                           </button>
                         ))}
                       </div>
@@ -444,69 +501,6 @@ function Pick({
   );
 }
 
-function Result({
-  advice,
-  first,
-  mine,
-  pros,
-  proUrls,
-}: {
-  advice: Advice;
-  first: boolean;
-  mine: Clip[];
-  pros: ProClip[];
-  proUrls: Map<string, string>;
-}) {
-  const { kind, focus, good } = advice;
-  const plural = KINDS.find((k) => k.id === kind)!.plural;
-  const own = mine.flatMap((c) => c.shots.map((shot) => ({ shot, url: c.url }))).filter((s) => s.shot.kind === kind);
-  const examples = examplesFor(own.map((o) => o.shot), pros.flatMap((p) => p.shots), kind);
-  // Show the shot where the point is easiest to see.
-  const m = focus?.rule.measure;
-  const shown = [...own].sort((a, b) =>
-    m ? ((b.shot.measures[m] ?? 0) - (a.shot.measures[m] ?? 0)) * (focus!.rule.worse === 'higher' ? 1 : -1) : b.shot.reach - a.shot.reach
-  )[0];
-  const example = examples.find((s) => s.side === shown.shot.side) ?? examples[0];
-  const examplePro = example && pros.find((p) => p.shots.includes(example));
-
-  return (
-    <section className={`space-y-3 ${first ? '' : 'border-t border-[#1F2937] pt-6'}`}>
-      <p className="text-sm text-[#94A3B8]">
-        {plural}, {count(advice.shots)}
-      </p>
-      <h2 className={`font-bold leading-tight text-balance ${first ? 'text-2xl' : 'text-xl'}`}>
-        {focus ? focus.rule.cue : 'Nothing big to fix here'}
-      </h2>
-      <div className="flex gap-3">
-        <ShotLoop url={shown.url} shot={shown.shot} label="You" />
-        {examplePro && <ShotLoop url={proUrls.get(examplePro.id)!} shot={example} label="Pro" />}
-      </div>
-      {focus && (
-        <>
-          <p className="text-[#CBD5E1]">
-            You: {describe(focus.rule.measure, focus.mine)}. {advice.proShots ? 'Pro' : 'Rule of thumb'}:{' '}
-            {describe(focus.rule.measure, focus.target)}.
-          </p>
-          <p>
-            <strong>Practise:</strong> {focus.rule.drill}
-          </p>
-        </>
-      )}
-      {good && <p className="text-[#CBD5E1]">{good.rule.good}.</p>}
-      {(!advice.proShots || advice.shots < 3) && (
-        <p className="text-sm text-[#94A3B8]">
-          {[
-            advice.shots < 3 && `Based on only ${count(advice.shots)}, so take it as a hint.`,
-            !advice.proShots && `Add a pro clip of ${plural.toLowerCase()} below to compare.`,
-          ]
-            .filter(Boolean)
-            .join(' ')}
-        </p>
-      )}
-    </section>
-  );
-}
-
 function Players({
   clip,
   question,
@@ -545,13 +539,11 @@ function ClipCard({
   question,
   busy,
   onChoose,
-  onEdit,
 }: {
   clip: Clip;
   question: string;
   busy: boolean;
   onChoose: (i: number) => void;
-  onEdit?: (edit: (shots: Shot[]) => Shot[]) => void;
 }) {
   const ask = clip.state === 'nobody' && clip.players.length > 0;
   return (
@@ -580,7 +572,6 @@ function ClipCard({
           onChoose={onChoose}
         />
       )}
-      {onEdit && clip.shots.length > 0 && <Shots shots={clip.shots} onEdit={onEdit} />}
     </section>
   );
 }
@@ -594,29 +585,7 @@ function Shots({ shots, onEdit }: { shots: Shot[]; onEdit: (edit: (shots: Shot[]
           <span className="w-9 shrink-0 tabular-nums text-[#94A3B8]">
             {Math.floor(s.time / 60)}:{String(Math.floor(s.time % 60)).padStart(2, '0')}
           </span>
-          <select
-            aria-label="Shot"
-            className="tool flex-[4] min-w-0"
-            value={s.kind}
-            onChange={(e) => set(s, { kind: e.target.value as ShotKind })}
-          >
-            {KINDS.map((k) => (
-              <option key={k.id} value={k.id}>
-                {k.label}
-              </option>
-            ))}
-          </select>
-          {(s.kind === 'groundstroke' || s.kind === 'volley') && (
-            <select
-              aria-label="Side"
-              className="tool flex-[3] min-w-0"
-              value={s.side}
-              onChange={(e) => set(s, { side: e.target.value as Side })}
-            >
-              <option value="forehand">Forehand</option>
-              <option value="backhand">Backhand</option>
-            </select>
-          )}
+          <GroupSelect value={groupOf(s)} onChange={(g) => set(s, asGroup(g))} />
           <button
             type="button"
             className="tool"

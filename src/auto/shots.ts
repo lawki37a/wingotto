@@ -1,4 +1,5 @@
 import type { Handedness, NormalizedLandmark, RoiBox } from '../types/padel';
+import { findHits, STRONG_HIT, type BallSpot, type Hit } from './ball';
 import { calculateContactPointCm3D, calculateJointAngle3D, POSE_LANDMARK as P } from '../utils/biomechanics';
 
 /** Finds swings in the followed body, names the shot and measures it. The ball itself is not seen. */
@@ -9,9 +10,12 @@ export interface BodySample {
   /** 3D joints in metres, independent of where the camera stands */
   world: NormalizedLandmark[] | null;
   aspect: number;
+  /** Small yellow spots around the player, mostly the ball. Missing in clips read by the first version. */
+  balls?: BallSpot[];
 }
 
-export type ShotKind = 'groundstroke' | 'volley' | 'overhead' | 'serve';
+/** 'overhead' = a high shot whose name is not clear from the picture */
+export type ShotKind = 'groundstroke' | 'lob' | 'volley' | 'overhead' | 'bandeja' | 'vibora' | 'smash' | 'serve';
 export type Side = 'forehand' | 'backhand';
 
 export interface ShotMeasures {
@@ -29,6 +33,10 @@ export interface ShotMeasures {
   swing: number | null;
   /** Racket hand height shortly after the shot, in torso lengths above the hips */
   ready: number | null;
+  /** Shoulders turned to the hitting side before contact, in degrees; 0 = chest straight to the net */
+  turn: number | null;
+  /** The foot that should lead (left for a right-handed forehand) ahead of the other, in shoulder widths */
+  step: number | null;
 }
 
 export interface Shot {
@@ -40,6 +48,8 @@ export interface Shot {
   measures: ShotMeasures;
   /** Set when the clip runs in slow motion: this many times slower than real */
   slow?: number;
+  /** The ball was seen at the racket, so this is a real hit and its moment is right */
+  ball?: boolean;
   /** Part of the picture with the player during this shot, for the zoomed replay */
   view: RoiBox;
 }
@@ -168,49 +178,143 @@ export function findProShots(samples: BodySample[], { hand, slow }: ProSettings)
   return findShots(live, hand).map((s) => ({ ...s, time: s.time * slow, slow }));
 }
 
+/** Swings of the hand, matched with the moments the ball was at the racket. */
+function findSwings(path: Point[], hits: Hit[]): { time: number; reach: number; hit: Hit | null }[] {
+  const reach = reaches(path);
+  const near = (t: number, from: number, to: number) =>
+    Math.max(0, ...path.map((p, i) => (p.time >= t + from && p.time <= t + to ? reach[i] : 0)));
+  const sure = hits.some((h) => h.score >= STRONG_HIT);
+  // A weak ball sighting only counts together with a real swing.
+  const found = hits
+    .map((h) => ({ time: h.time, reach: near(h.time, -0.3, 0.6), hit: h, strong: h.score >= STRONG_HIT }))
+    .filter((h) => h.reach >= (h.strong ? 0.6 : MIN_REACH));
+  const peaks = path
+    .map((p, i) => ({ time: contactTime(path, p.time), peak: p.time, reach: reach[i], hit: null }))
+    .filter((k) => k.reach >= MIN_REACH && !found.some((f) => Math.abs(f.time - k.peak) < MIN_GAP))
+    .sort((a, b) => b.reach - a.reach);
+  const kept: typeof peaks = [];
+  // Where the ball is well visible, a swing without one was not a shot.
+  if (!sure) for (const k of peaks) if (!kept.some((o) => Math.abs(o.peak - k.peak) < MIN_GAP)) kept.push(k);
+  return [...found, ...kept].sort((a, b) => a.time - b.time);
+}
+
 export function findShots(read: BodySample[], hand: Handedness): Shot[] {
   const samples = fillGaps(read);
   const path = handPath(samples, hand);
-  const reach = reaches(path);
-  const peaks = path
-    .map((p, i) => ({ p, reach: reach[i] }))
-    .filter((k) => k.reach >= MIN_REACH)
-    .sort((a, b) => b.reach - a.reach);
-  const kept: typeof peaks = [];
-  for (const k of peaks) if (!kept.some((o) => Math.abs(o.p.time - k.p.time) < MIN_GAP)) kept.push(k);
-  kept.sort((a, b) => a.p.time - b.p.time);
-
+  const net = towardsNet(samples);
   const shots: Shot[] = [];
-  for (const k of kept) {
-    const t = contactTime(path, k.p.time);
-    const at = samples.find((s) => s.time === t);
+  for (const k of findSwings(path, findHits(samples, hand))) {
+    let t = k.time;
+    let at = samples.find((s) => s.time === t);
     if (!at?.landmarks) continue;
     // Too many gaps around the swing: a wrong measurement is worse than a missed shot.
     const around = samples.filter((s) => Math.abs(s.time - t) <= 0.5);
     if (around.filter((s) => s.landmarks).length < around.length * 0.6) continue;
     const before = path.filter((p) => p.time <= t && p.time >= t - 0.5);
     const swing = before.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - before[i].x, p.y - before[i].y), 0);
-    const after = path.filter((p) => p.time > k.p.time + 0.5 && p.time < k.p.time + 1.2).map((p) => p.y);
-    const measures = {
-      ...measure(samples, at, t, hand, swing),
-      ready: after.length >= 5 ? median(after) : null,
-    };
+    const after = path.filter((p) => p.time > t + 0.6 && p.time < t + 1.3).map((p) => p.y);
     const still = path.filter((p) => p.time < t - 0.7 && p.time > t - 1.7);
     const stood =
       still.length > 8 && Math.max(...still.map((p) => p.hipX)) - Math.min(...still.map((p) => p.hipX)) < 0.45;
     const last = shots[shots.length - 1];
     // Lowering the arm after a big swing is not a second shot.
-    if (last && t - last.time < MIN_GAP && last.reach > k.reach) continue;
+    if (last && !k.hit && t - last.time < MIN_GAP && last.reach > k.reach) continue;
+    let base = measure(samples, at, t, hand, swing);
+    const kind = kindOf(
+      base,
+      { lift: rise(path, t), fresh: stood && (!last || t - last.time > 4), freeArm: freeArm(samples, t, hand), top: topHand(samples, t, hand) },
+      k.hit
+    );
+    if (k.hit && isOverhead(kind)) {
+      // The ball is small against the lights; an overhead is hit where the hand is highest.
+      const near = path.filter((p) => p.time >= k.time - 0.35 && p.time <= k.time + 0.07);
+      t = near.reduce((a, b) => (b.y > a.y ? b : a)).time;
+      at = samples.find((s) => s.time === t)!;
+      base = measure(samples, at, t, hand, swing);
+    }
+    const side = isOverhead(kind) ? 'forehand' : ((k.hit && sideByBall(at, k.hit, hand)) ?? sideOf(samples, t, hand));
     shots.push({
       time: t,
       reach: k.reach,
-      side: sideOf(samples, t, hand),
-      kind: kindOf(measures, rise(path, t), stood && (!last || t - last.time > 4)),
-      measures,
+      side,
+      kind,
+      ball: !!k.hit,
+      measures: {
+        ...base,
+        ...(net && k.hit ? footwork(samples, t, hand, side, net) : { turn: null, step: null }),
+        ready: after.length >= 5 ? median(after) : null,
+      },
       view: viewOf(samples, t),
     });
   }
   return shots;
+}
+
+type Way = { x: number; z: number };
+
+/** Direction of the chest seen from above, or null when the shoulders were not read. */
+function facing(w: NormalizedLandmark[]): Way | null {
+  const x = -((w[P.RIGHT_SHOULDER].z ?? 0) - (w[P.LEFT_SHOULDER].z ?? 0));
+  const z = w[P.RIGHT_SHOULDER].x - w[P.LEFT_SHOULDER].x;
+  const n = Math.hypot(x, z);
+  return n > 0.05 ? { x: x / n, z: z / n } : null;
+}
+
+/** Players look at the net most of the time, so the usual direction of the chest is where the net is. */
+function towardsNet(samples: BodySample[]): Way | null {
+  const ways = samples.flatMap((s) => (s.world ? (facing(s.world) ?? []) : []));
+  if (ways.length < 30) return null;
+  const x = median(ways.map((w) => w.x));
+  const z = median(ways.map((w) => w.z));
+  const n = Math.hypot(x, z);
+  // A clip that is all swing has no usual direction.
+  return n > 0.6 ? { x: x / n, z: z / n } : null;
+}
+
+/** In a wide lunge it does not matter much which foot is nearer to the net. */
+const LUNGE = 1.7;
+
+function footwork(all: BodySample[], t: number, hand: Handedness, side: Side, net: Way): Pick<ShotMeasures, 'turn' | 'step'> {
+  // +1 when the hitting side is the player's right
+  const right = (hand === 'right') === (side === 'forehand') ? 1 : -1;
+  const turns: number[] = [];
+  const steps: number[] = [];
+  const stances: number[] = [];
+  const seen: number[] = [];
+  for (const s of all) {
+    const w = s.world;
+    if (!w || !s.landmarks) continue;
+    if (s.time > t - 0.6 && s.time <= t + 0.01) {
+      const f = facing(w);
+      if (f) turns.push((right * Math.atan2(f.x * net.z - f.z * net.x, f.x * net.x + f.z * net.z) * 180) / Math.PI);
+    }
+    // The step lands just after the hit.
+    if (s.time > t + 0.05 && s.time < t + 0.36) {
+      const l = w[P.LEFT_SHOULDER];
+      const r = w[P.RIGHT_SHOULDER];
+      const wide = Math.max(0.25, Math.hypot(l.x - r.x, l.y - r.y, (l.z ?? 0) - (r.z ?? 0)));
+      const a = w[P.LEFT_ANKLE];
+      const b = w[P.RIGHT_ANKLE];
+      const dx = a.x - b.x;
+      const dz = (a.z ?? 0) - (b.z ?? 0);
+      steps.push((right * (dx * net.x + dz * net.z)) / wide);
+      stances.push(Math.hypot(dx, a.y - b.y, dz) / wide);
+      // Seen from the front or back, the nearer foot is also lower in the picture.
+      const lm = s.landmarks;
+      const torso = Math.abs(lm[P.LEFT_SHOULDER].y + lm[P.RIGHT_SHOULDER].y - lm[P.LEFT_HIP].y - lm[P.RIGHT_HIP].y) / 2;
+      seen.push((-Math.sign(net.z) * right * (lm[P.LEFT_ANKLE].y - lm[P.RIGHT_ANKLE].y)) / Math.max(0.01, torso));
+    }
+  }
+  turns.sort((a, b) => b - a);
+  let step = steps.length >= 3 ? median(steps) : null;
+  if (step !== null) {
+    const picture = median(seen);
+    // Depth is a guess of the model; without the picture agreeing it is no reason to correct someone.
+    const unclear = Math.abs(net.z) > 0.7 && Math.abs(picture) > 0.1 && Math.abs(step) > 0.2 && Math.sign(picture) !== Math.sign(step);
+    if (unclear || median(stances) > LUNGE) step = null;
+  }
+  // Third largest: one or two misread frames do not count as a turn.
+  return { turn: turns.length >= 5 ? Math.round(turns[2]) : null, step };
 }
 
 /** How much higher the hand ends than it started, in torso lengths. */
@@ -224,13 +328,58 @@ function rise(path: Point[], t: number): number {
   return start === null || end === null ? 0 : end - start;
 }
 
-/** Groundstrokes and lobs lift the ball, volleys go forward and down. */
-export function kindOf(m: Pick<ShotMeasures, 'height' | 'swing'>, lift: number, fresh: boolean): ShotKind {
+export const isOverhead = (k: ShotKind) => k === 'overhead' || k === 'bandeja' || k === 'vibora' || k === 'smash';
+
+export interface Signs {
+  /** How much higher the hand ends than it started */
+  lift: number;
+  /** Stood still before, first swing of the rally */
+  fresh: boolean;
+  /** Highest the free hand came before the hit, in torso lengths above the shoulders */
+  freeArm: number | null;
+  /** Highest the racket hand came around the hit, same unit */
+  top: number;
+}
+
+export function kindOf(m: Pick<ShotMeasures, 'height' | 'swing'>, s: Signs, hit: Pick<Hit, 'before' | 'after'> | null): ShotKind {
   const h = m.height ?? -0.5;
-  if (h > 0.25) return 'overhead';
+  // Both arms go up for an overhead; a high volley is blocked with the free hand low, but not at full stretch.
+  if (s.top > 0.25 && (s.freeArm === null || s.freeArm > 0.1 || s.top > 1.05)) return hit && hit.after.y > 15 ? 'smash' : 'overhead';
   // Padel serve: hit at or below the waist after standing still, first swing of the rally.
-  if (fresh && h < -0.75) return 'serve';
-  return lift > 0.35 || (m.swing ?? 0) > 3 ? 'groundstroke' : 'volley';
+  if (s.fresh && h < -0.75) return 'serve';
+  // After a bounce the ball comes up to the racket; a volley is taken on its way through the air.
+  if (hit) return hit.before.y < -1 ? (hit.after.y < -3 ? 'lob' : 'groundstroke') : 'volley';
+  return s.lift > 0.35 || (m.swing ?? 0) > 3 ? 'groundstroke' : 'volley';
+}
+
+/** Second highest hand above the shoulders in a stretch of time, so one misread frame does not count. */
+function handTop(samples: BodySample[], wrist: number, from: number, to: number): number | null {
+  const up = samples
+    .filter((s) => s.landmarks && s.time >= from && s.time <= to)
+    .map((s) => {
+      const l = s.landmarks!;
+      const sh = (l[P.LEFT_SHOULDER].y + l[P.RIGHT_SHOULDER].y) / 2;
+      const torso = Math.max(0.01, Math.abs((l[P.LEFT_HIP].y + l[P.RIGHT_HIP].y) / 2 - sh));
+      return (sh - l[wrist].y) / torso;
+    })
+    .sort((a, b) => b - a);
+  return up.length < 3 ? null : up[1];
+}
+const freeArm = (s: BodySample[], t: number, hand: Handedness) =>
+  handTop(s, hand === 'right' ? P.LEFT_WRIST : P.RIGHT_WRIST, t - 1, t - 0.05);
+const topHand = (s: BodySample[], t: number, hand: Handedness) =>
+  handTop(s, hand === 'right' ? P.RIGHT_WRIST : P.LEFT_WRIST, t - 0.3, t + 0.15) ?? -1;
+
+/** The ball left or right of the chest says it best, as long as the chest is not seen from the side. */
+function sideByBall(at: BodySample, hit: Hit, hand: Handedness): Side | null {
+  const l = at.landmarks![P.LEFT_SHOULDER];
+  const r = at.landmarks![P.RIGHT_SHOULDER];
+  const hipY = (at.landmarks![P.LEFT_HIP].y + at.landmarks![P.RIGHT_HIP].y) / 2;
+  const torso = Math.max(0.01, Math.abs(hipY - (l.y + r.y) / 2));
+  const wide = ((r.x - l.x) * at.aspect) / torso;
+  const off = (((hit.at.x - (l.x + r.x) / 2) * at.aspect) / torso) * Math.sign(wide);
+  if (Math.abs(wide) < 0.3 || Math.abs(off) < 0.1) return null;
+  return off > 0 === (hand === 'right') ? 'forehand' : 'backhand';
 }
 
 /**
@@ -257,7 +406,7 @@ function sideOf(samples: BodySample[], t: number, hand: Handedness): Side {
   return (out[1] ?? out[0] ?? 1) >= 0.27 ? 'forehand' : 'backhand';
 }
 
-function measure(all: BodySample[], at: BodySample, t: number, hand: Handedness, swing: number): Omit<ShotMeasures, 'ready'> {
+function measure(all: BodySample[], at: BodySample, t: number, hand: Handedness, swing: number): Omit<ShotMeasures, 'ready' | 'turn' | 'step'> {
   const lm = at.landmarks!;
   const w = at.world;
   const right = hand === 'right';
