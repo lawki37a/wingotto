@@ -32,7 +32,8 @@ export function readLook(frame: HTMLCanvasElement, lm: NormalizedLandmark[]): Lo
   const b = at(P.RIGHT_SHOULDER, P.LEFT_HIP, 0.45);
   const shin = (k: number) =>
     mix(patch(at(P.LEFT_KNEE, P.LEFT_ANKLE, k), torso * 0.05), patch(at(P.RIGHT_KNEE, P.RIGHT_ANKLE, k), torso * 0.05));
-  const calf = [0.2, 0.3, 0.4, 0.5, 0.6].flatMap((k) => [
+  // Starts well below the knee: a dark knee brace is no sock.
+  const calf = [0.35, 0.45, 0.55, 0.65, 0.72].flatMap((k) => [
     patch(at(P.LEFT_KNEE, P.LEFT_ANKLE, k), torso * 0.04),
     patch(at(P.RIGHT_KNEE, P.RIGHT_ANKLE, k), torso * 0.04),
   ]);

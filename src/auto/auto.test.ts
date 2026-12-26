@@ -5,7 +5,7 @@ import type { NormalizedLandmark } from '../types/padel';
 import { advise, asGroup, cueFor, examplesFor, groupOf, judge, RULES } from './advice';
 import { findHits, findSpots } from './ball';
 import { bodyFits, lookDistance, mergeBoxes, sockShare, type Look, type Rgb } from './follow';
-import { fillGaps, findProShots, findShots, guessSettings, kindOf, type BodySample, type Shot, type ShotKind } from './shots';
+import { fillGaps, findProShots, findShots, shotAt, guessSettings, kindOf, type BodySample, type Shot, type ShotKind } from './shots';
 
 const rep = (c: Rgb, n = 10): Rgb[] => Array.from({ length: n }, () => c);
 
@@ -121,6 +121,7 @@ test('shot names follow the ball, both arms and standing still', () => {
   assert.equal(kindOf(measures, signs, ball(2.5, 3)), 'volley');
   assert.equal(kindOf(measures, signs, ball(-3.5, 2)), 'groundstroke');
   assert.equal(kindOf(measures, signs, ball(-3, -4)), 'lob');
+  assert.equal(kindOf({ ...measures, height: -0.9 }, signs, ball(2.1, -14.3)), 'lob');
   assert.equal(kindOf({ ...measures, height: -0.9 }, { ...signs, lift: 0.5, fresh: true }, null), 'serve');
   assert.equal(kindOf(measures, { ...signs, lift: 0.5 }, null), 'groundstroke');
 });
@@ -173,6 +174,17 @@ test('a volley with a straight chest and the wrong foot is not called fine', () 
   assert.ok(cues.includes('Turn your shoulders before you hit'), cues.join());
   const good = findShots(played(volleyBall, 0.25, 50), 'right')[0];
   assert.ok(good.measures.turn! > 40 && good.measures.step! > 0.4, JSON.stringify(good.measures));
+});
+
+test('a shot I point at myself is measured there and keeps its name', () => {
+  const clip = played(() => null, -0.25, 0);
+  const s = shotAt(clip, 2.02, 'right', { kind: 'volley', side: 'forehand' })!;
+  assert.ok(Math.abs(s.time - 2) < 0.07);
+  assert.equal(groupOf(s), 'fhVolley');
+  assert.equal(s.added, true);
+  const cues = judge('fhVolley', [s], []).fix.map((f) => cueFor(f.rule, 'fhVolley', 'right'));
+  assert.ok(cues.includes('Step in with your left foot'), cues.join());
+  assert.equal(shotAt(clip.map((x) => ({ ...x, landmarks: null, world: null })), 2, 'right', { kind: 'smash' }), null);
 });
 
 test('without the ball feet and turn are left open, and that is no all-clear', () => {

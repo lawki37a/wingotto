@@ -117,7 +117,7 @@ export const RULES: Rule[] = [
     weight: 1,
     cue: 'Reach up with a longer arm',
     good: 'Your arm is long at contact',
-    drill: '3 × 10 shadow swings with your arm fully up, then 20 lobs.',
+    drill: '3 × 10 shadow swings with your arm fully up, then 20 easy lobs. No jumping.',
     usual: { overhead: 145, bandeja: 135, vibora: 135, smash: 145 },
   },
   {
@@ -139,7 +139,7 @@ export const RULES: Rule[] = [
     weight: 1,
     cue: 'Hit the ball higher',
     good: 'You hit the ball high',
-    drill: '20 lobs. Point at the ball with your free hand and hit it at the highest point you can reach.',
+    drill: '20 easy lobs, no jumping. Point at the ball with your free hand and hit it at the highest point you can reach.',
     usual: { overhead: 0.7, bandeja: 0.6, vibora: 0.6, smash: 0.7 },
   },
   {

@@ -2,7 +2,7 @@ import type { Handedness, NormalizedLandmark, RoiBox } from '../types/padel';
 import { findHits, STRONG_HIT, type BallSpot, type Hit } from './ball';
 import { calculateContactPointCm3D, calculateJointAngle3D, POSE_LANDMARK as P } from '../utils/biomechanics';
 
-/** Finds swings in the followed body, names the shot and measures it. The ball itself is not seen. */
+/** Finds swings in the followed body, names the shot and measures it. */
 
 export interface BodySample {
   time: number;
@@ -50,6 +50,8 @@ export interface Shot {
   slow?: number;
   /** The ball was seen at the racket, so this is a real hit and its moment is right */
   ball?: boolean;
+  /** I pointed at this shot myself, so its moment and name are mine */
+  added?: boolean;
   /** Part of the picture with the player during this shot, for the zoomed replay */
   view: RoiBox;
 }
@@ -250,6 +252,34 @@ export function findShots(read: BodySample[], hand: Handedness): Shot[] {
   return shots;
 }
 
+/** A shot I missed in the list: measured at the moment the person points at, or null when the body is not readable there. */
+export function shotAt(read: BodySample[], time: number, hand: Handedness, name: Pick<Shot, 'kind'> & Partial<Pick<Shot, 'side'>>): Shot | null {
+  const samples = fillGaps(read);
+  const path = handPath(samples, hand);
+  const readable = samples.filter((s) => s.landmarks && Math.abs(s.time - time) <= 0.2);
+  if (!readable.length || !path.length) return null;
+  const at = readable.reduce((a, b) => (Math.abs(b.time - time) < Math.abs(a.time - time) ? b : a));
+  const t = at.time;
+  const before = path.filter((p) => p.time <= t && p.time >= t - 0.5);
+  const swing = before.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - before[i].x, p.y - before[i].y), 0);
+  const after = path.filter((p) => p.time > t + 0.6 && p.time < t + 1.3).map((p) => p.y);
+  const net = towardsNet(samples);
+  const side = name.side ?? (isOverhead(name.kind) ? 'forehand' : sideOf(samples, t, hand));
+  return {
+    time: t,
+    kind: name.kind,
+    side,
+    reach: Math.max(0, ...reaches(path).filter((_, i) => Math.abs(path[i].time - t) < 0.3)),
+    added: true,
+    measures: {
+      ...measure(samples, at, t, hand, swing),
+      ...(net ? footwork(samples, t, hand, side, net) : { turn: null, step: null }),
+      ready: after.length >= 5 ? median(after) : null,
+    },
+    view: viewOf(samples, t),
+  };
+}
+
 type Way = { x: number; z: number };
 
 /** Direction of the chest seen from above, or null when the shoulders were not read. */
@@ -347,6 +377,8 @@ export function kindOf(m: Pick<ShotMeasures, 'height' | 'swing'>, s: Signs, hit:
   if (s.top > 0.25 && (s.freeArm === null || s.freeArm > 0.1 || s.top > 1.05)) return hit && hit.after.y > 15 ? 'smash' : 'overhead';
   // Padel serve: hit at or below the waist after standing still, first swing of the rally.
   if (s.fresh && h < -0.75) return 'serve';
+  // A low ball that leaves steeply upwards is a lob, also when the bounce was not seen.
+  if (hit && h < 0 && hit.after.y < -10) return 'lob';
   // After a bounce the ball comes up to the racket; a volley is taken on its way through the air.
   if (hit) return hit.before.y < -1 ? (hit.after.y < -3 ? 'lob' : 'groundstroke') : 'volley';
   return s.lift > 0.35 || (m.swing ?? 0) > 3 ? 'groundstroke' : 'volley';

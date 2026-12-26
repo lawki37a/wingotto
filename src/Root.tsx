@@ -15,7 +15,9 @@ export function Root() {
       >
         ← Automatic coach
       </button>
-      <App />
+      <div lang="de">
+        <App />
+      </div>
     </>
   );
 }
