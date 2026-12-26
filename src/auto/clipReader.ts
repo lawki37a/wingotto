@@ -1,5 +1,6 @@
 import type { RoiBox } from '../types/padel';
 import { seekDecoded } from '../utils/videoEvidence';
+import { BALL_AREA, BALL_TORSO, findSpots, type BallSpot } from './ball';
 import { loadBodyReader, readBody, type Body } from './bodyReader';
 import { colorDistance, lookDistance, medianLook, overlap, type Look, type ScoredBox } from './follow';
 import { readLook } from './look';
@@ -164,6 +165,27 @@ function sameSpot(before: ScoredBox, found: ScoredBox[]): ScoredBox | null {
   return Math.abs(there[0].height / before.height - 1) < 0.25 ? there[0] : null;
 }
 
+const ballView = { canvas: null as HTMLCanvasElement | null };
+
+/** Yellow spots around the player, from a small picture in which every ball has about the same size. */
+function seeBall(frame: HTMLCanvasElement, landmarks: NonNullable<BodySample['landmarks']>, torso: number): BallSpot[] {
+  const side = BALL_AREA * BALL_TORSO;
+  const c = (ballView.canvas ??= document.createElement('canvas'));
+  if (c.width !== side) c.width = c.height = side;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+  const scale = torso / BALL_TORSO;
+  const x = ((landmarks[11].x + landmarks[12].x) / 2) * frame.width - (side / 2) * scale;
+  const y = ((landmarks[11].y + landmarks[12].y) / 2) * frame.height - (side / 2) * scale;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, side, side);
+  ctx.drawImage(frame, x, y, side * scale, side * scale, 0, 0, side, side);
+  return findSpots(ctx.getImageData(0, 0, side, side)).map((p) => ({
+    x: (x + p.x * scale) / frame.width,
+    y: (y + p.y * scale) / frame.height,
+  }));
+}
+
 export async function followPlayer(
   video: HTMLVideoElement,
   player: Player,
@@ -177,6 +199,7 @@ export async function followPlayer(
   let last: ScoredBox | null = null;
   let lastSeen = -1;
   let nextSearch = 0;
+  const torsos: number[] = [];
   const steps = Math.floor(video.duration * SAMPLES_PER_SEC);
   for (let i = 0; i <= steps && !stopped(); i++) {
     const t = Math.min(video.duration - 0.01, i / SAMPLES_PER_SEC);
@@ -212,7 +235,19 @@ export async function followPlayer(
       }
       if (!near && !body) nextSearch = t + 0.25;
     }
-    samples.push({ time: t, landmarks: body?.landmarks ?? null, world: body?.worldLandmarks ?? null, aspect });
+    let balls: BallSpot[] | undefined;
+    if (body) {
+      const l = body.landmarks;
+      torsos.push(
+        Math.hypot(
+          ((l[11].x + l[12].x - l[23].x - l[24].x) / 2) * frame.width,
+          ((l[11].y + l[12].y - l[23].y - l[24].y) / 2) * frame.height
+        )
+      );
+      // A bent body looks short for a moment; its size in the last second does not lie.
+      balls = seeBall(frame, l, Math.max(12, middle(torsos.slice(-SAMPLES_PER_SEC))));
+    }
+    samples.push({ time: t, landmarks: body?.landmarks ?? null, world: body?.worldLandmarks ?? null, aspect, balls });
     if (i % 5 === 0) onProgress(i / steps, t);
   }
   return samples;

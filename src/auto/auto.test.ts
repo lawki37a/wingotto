@@ -2,7 +2,8 @@ import { maximusLink, parseFocus, sortByFocus } from './maximus';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { NormalizedLandmark } from '../types/padel';
-import { advise, adviseKind } from './advice';
+import { advise, asGroup, cueFor, examplesFor, groupOf, judge, RULES } from './advice';
+import { findHits, findSpots } from './ball';
 import { bodyFits, lookDistance, mergeBoxes, sockShare, type Look, type Rgb } from './follow';
 import { fillGaps, findProShots, findShots, guessSettings, kindOf, type BodySample, type Shot, type ShotKind } from './shots';
 
@@ -100,7 +101,7 @@ test('short gaps are bridged, long gaps stay open', () => {
   assert.equal(f[7].landmarks, null);
 });
 
-const measures = { knee: 150, elbow: 150, height: 0, stance: 1.6, front: 20, swing: 1.4, ready: 0.6 };
+const measures = { knee: 150, elbow: 150, height: 0, stance: 1.6, front: 20, swing: 1.4, ready: 0.6, turn: 45, step: 0.5 };
 const shot = (kind: ShotKind, part: Partial<Shot['measures']> = {}, side: Shot['side'] = 'forehand'): Shot => ({
   time: 1,
   kind,
@@ -110,40 +111,106 @@ const shot = (kind: ShotKind, part: Partial<Shot['measures']> = {}, side: Shot['
   view: { x: 0, y: 0, width: 1, height: 1 },
 });
 
-test('shot names follow hand height, lift and standing still', () => {
-  assert.equal(kindOf({ ...measures, height: 0.6 }, 0, true), 'overhead');
-  assert.equal(kindOf({ ...measures, height: -0.9 }, 0.5, true), 'serve');
-  assert.equal(kindOf({ ...measures, height: -0.9 }, 0.5, false), 'groundstroke');
-  assert.equal(kindOf({ ...measures, height: -0.3 }, -0.2, false), 'volley');
+test('shot names follow the ball, both arms and standing still', () => {
+  const signs = { lift: 0, fresh: false, freeArm: -0.5, top: -0.5 };
+  const ball = (inY: number, outY: number) => ({ before: { x: 0, y: inY }, after: { x: 0, y: outY } });
+  // Numbers read from real clips.
+  assert.equal(kindOf(measures, { ...signs, freeArm: 0.41, top: 0.7 }, ball(-8, 2)), 'overhead');
+  assert.equal(kindOf(measures, { ...signs, freeArm: 0.29, top: 0.5 }, ball(-8, 22)), 'smash');
+  assert.equal(kindOf(measures, { ...signs, freeArm: -0.44, top: 0.95 }, ball(-0.4, 5)), 'volley');
+  assert.equal(kindOf(measures, signs, ball(2.5, 3)), 'volley');
+  assert.equal(kindOf(measures, signs, ball(-3.5, 2)), 'groundstroke');
+  assert.equal(kindOf(measures, signs, ball(-3, -4)), 'lob');
+  assert.equal(kindOf({ ...measures, height: -0.9 }, { ...signs, lift: 0.5, fresh: true }, null), 'serve');
+  assert.equal(kindOf(measures, { ...signs, lift: 0.5 }, null), 'groundstroke');
 });
 
-test('the biggest difference with the pro becomes the focus', () => {
-  const pro = shot('volley', { knee: 120 });
-  const a = adviseKind('volley', [shot('volley', { knee: 165 })], [pro])!;
-  assert.equal(a.focus?.rule.measure, 'knee');
-  assert.equal(a.focus?.target, 120);
-  assert.equal(adviseKind('volley', [shot('volley', { knee: 122 })], [pro])!.focus, null);
+test('a pale ball is found, a shoe, skin and a big yellow bag are not', () => {
+  const [width, height] = [80, 60];
+  const data = new Uint8ClampedArray(width * height * 4);
+  const paint = (x0: number, y0: number, w: number, h: number, c: Rgb) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) data.set([...c, 255], (y * width + x) * 4);
+  };
+  paint(0, 0, width, height, [150, 141, 128]);
+  paint(20, 20, 5, 5, [176, 172, 135]);
+  paint(40, 20, 6, 4, [205, 204, 206]);
+  paint(40, 40, 5, 5, [185, 150, 120]);
+  paint(56, 4, 22, 30, [200, 200, 90]);
+  assert.deepEqual(findSpots({ data, width, height }), [{ x: 22.5, y: 22.5 }]);
 });
 
-test('without a pro clip the rule of thumb is used, and pros of the same side are preferred', () => {
-  const a = adviseKind('volley', [shot('volley', { knee: 170 })], [])!;
-  assert.equal(a.proShots, 0);
-  assert.equal(a.focus?.target, 145);
-  const pros = [shot('volley', { knee: 110 }), shot('volley', { knee: 140 }, 'backhand')];
-  assert.equal(adviseKind('volley', [shot('volley', { knee: 170 }, 'backhand')], pros)!.focus?.target, 140);
+/** A hand that swings at 2 s and a ball that arrives there and leaves. */
+function played(ball: (t: number) => [number, number] | null, lead = 0, face = 0): BodySample[] {
+  return swing([-0.5, 0.2], [0.6, 0.6]).map((s) => {
+    const b = ball(s.time - 2);
+    const world = s.landmarks!.map((p) => ({ ...p }));
+    // Chest towards the camera, except for the turn before the hit
+    const a = s.time > 1.4 && s.time < 1.95 ? (face * Math.PI) / 180 : 0;
+    world[11] = { ...world[11], x: 0.18 * Math.cos(a), z: -0.18 * Math.sin(a) };
+    world[12] = { ...world[12], x: -0.18 * Math.cos(a), z: 0.18 * Math.sin(a) };
+    world[27] = { ...world[27], x: 0.15, z: -lead };
+    world[28] = { ...world[28], x: -0.15, z: 0 };
+    return { ...s, world, balls: [{ x: 0.9, y: 0.9 }, ...(b ? [{ x: 0.5 + b[0] * 0.1, y: 0.5 - b[1] * 0.1 }] : [])] };
+  });
+}
+const volleyBall = (t: number): [number, number] | null => (Math.abs(t) > 0.5 ? null : t < 0 ? [t * -8, 0.4 - t * 2] : [-t * 9, 0.4 - t * 3]);
+
+test('the ball at the racket gives the moment of the hit', () => {
+  const hits = findHits(played(volleyBall), 'right');
+  assert.equal(hits.length, 1);
+  assert.ok(Math.abs(hits[0].time - 2) < 0.14, String(hits[0].time));
+  // Always at the same place: a lamp, not a ball.
+  assert.equal(findHits(played(() => [0, 0.4]), 'right').length, 0);
+});
+
+test('a volley with a straight chest and the wrong foot is not called fine', () => {
+  const bad = findShots(played(volleyBall, -0.25, 0), 'right');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].ball, true);
+  assert.equal(groupOf(bad[0]), 'fhVolley');
+  const cues = judge('fhVolley', bad, []).fix.map((f) => cueFor(f.rule, 'fhVolley', 'right'));
+  assert.ok(cues.includes('Step in with your left foot'), cues.join());
+  assert.ok(cues.includes('Turn your shoulders before you hit'), cues.join());
+  const good = findShots(played(volleyBall, 0.25, 50), 'right')[0];
+  assert.ok(good.measures.turn! > 40 && good.measures.step! > 0.4, JSON.stringify(good.measures));
+});
+
+test('without the ball feet and turn are left open, and that is no all-clear', () => {
+  const s = findShots(swing([-0.5, 0], [0.6, 1]), 'right')[0];
+  assert.equal(s.ball, false);
+  const v = judge('fhVolley', [{ ...s, ...asGroup('fhVolley') }], []);
+  assert.deepEqual(v.unseen.map((r) => r.measure).slice(0, 2), ['turn', 'step']);
+  const link = maximusLink([{ group: 'fhVolley', shots: 1, fix: [], good: [], unseen: [RULES[0]] }], 'right');
+  assert.deepEqual(JSON.parse(decodeURIComponent(new URL(link).hash.slice(4))).results, []);
+});
+
+test('the biggest difference with the pro comes first', () => {
+  const v = judge('fhVolley', [shot('volley', { knee: 165 })], [shot('volley', { knee: 120 })]);
+  assert.equal(v.fix[0].rule.measure, 'knee');
+  assert.equal(v.fix[0].target, 120);
+  assert.equal(v.fix[0].pro, true);
+  assert.equal(judge('fhVolley', [shot('volley', { knee: 122 })], [shot('volley', { knee: 120 })]).fix.length, 0);
+  assert.equal(judge('fhVolley', [shot('volley', { knee: 170 })], []).fix[0].target, 145);
+});
+
+test('only the same shot from the same side is an example; overheads may share', () => {
+  const pros = [shot('volley'), shot('volley', {}, 'backhand'), shot('smash')];
+  assert.deepEqual(examplesFor('bhVolley', pros), [pros[1]]);
+  assert.deepEqual(examplesFor('backhand', pros), []);
+  assert.deepEqual(examplesFor('bandeja', pros), [pros[2]]);
 });
 
 test('kinds I did not play give no advice', () => {
-  assert.deepEqual(advise([shot('serve')], []).map((x) => x.kind), ['serve']);
+  assert.deepEqual(advise([shot('serve')], []).map((x) => x.group), ['serve']);
 });
 
-test('results travel to Maximus in the link, with the side I played most', () => {
+test('results travel to Maximus in the link, one entry for every kind of shot', () => {
   const mine = [shot('volley', { knee: 170 }, 'backhand'), shot('volley', { knee: 170 }, 'backhand'), shot('volley', { knee: 170 })];
-  const link = new URL(maximusLink(advise(mine, []), mine, new Date(2026, 0, 5, 23, 30)));
+  const link = new URL(maximusLink(advise(mine, []), 'right', new Date(2026, 0, 5, 23, 30)));
   assert.equal(link.search, '');
   const data = JSON.parse(decodeURIComponent(link.hash.slice(4)));
   assert.equal(data.date, '2026-01-05');
-  assert.deepEqual(data.results.map((r: { shot: string; shots: number }) => [r.shot, r.shots]), [['bhVolley', 3]]);
+  assert.deepEqual(data.results.map((r: { shot: string; shots: number }) => [r.shot, r.shots]), [['bhVolley', 2], ['fhVolley', 1]]);
   assert.equal(data.results[0].cue, 'Bend your knees more before you hit');
 });
 
@@ -152,6 +219,6 @@ test('issues from Maximus come first, unknown names are ignored', () => {
   assert.deepEqual(parseFocus('#focus=toString'), []);
   assert.equal(parseFocus('#other'), null);
   const list = advise([shot('volley', { knee: 160 }), shot('groundstroke', { knee: 175 })], []);
-  assert.equal(list[0].kind, 'groundstroke');
-  assert.equal(sortByFocus(list, ['fhVolley'])[0].kind, 'volley');
+  assert.equal(list[0].group, 'forehand');
+  assert.equal(sortByFocus(list, ['fhVolley'])[0].group, 'fhVolley');
 });
