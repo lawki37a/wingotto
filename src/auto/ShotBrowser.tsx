@@ -146,8 +146,8 @@ export function ShotBrowser({
       )}
       <p className="text-sm text-[#94A3B8]">
         {verdict.unseen.length > 0 && `Not clear in this shot: ${verdict.unseen.map((r) => UNSEEN[r.measure]).join(', ')}. `}
-        {!now.shot.ball && 'I did not see the ball here, so this may not be a real shot. '}
-        I can’t see your grip, wrist or racket face.
+        {!now.shot.ball && !now.shot.added && 'I did not see the ball here, so this may not be a real shot. '}
+        I can’t see your grip, your wrist, the racket face or where the ball lands.
         {!fair.length && ' Add a pro clip of the same shot to compare.'}
       </p>
 

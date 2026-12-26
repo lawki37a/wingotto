@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Trash2, Upload } from 'lucide-react';
 import type { Handedness } from '../types/padel';
+import { AddShot } from './AddShot';
 import { advise, asGroup, cueFor, groupInfo, groupOf, GROUPS, type Group as ShotGroup } from './advice';
 import { follow as followClip, lookForPlayers, newClip, type Clip } from './analyse';
 import { loadModels, pickBySocks, pickMostVisible } from './clipReader';
-import { loadPros, removePro, savePro, type ProClip } from './library';
+import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, type ProClip } from './library';
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
 import { GroupSelect, ShotBrowser, type MyShot } from './ShotBrowser';
-import { findProShots, findShots, guessSettings, SLOW_MOTION, type ProSettings, type Shot } from './shots';
+import { findProShots, findShots, guessSettings, shotAt, SLOW_MOTION, type ProSettings, type Shot } from './shots';
 
 const HAND_KEY = 'wingotto.myHandedness';
 
@@ -32,13 +33,34 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   const stop = useRef(false);
   /** Hand and speed the person already set for a pro clip, kept when it is read again */
   const known = useRef(new Map<string, ProSettings>());
+  /** My clips as they were last kept on this phone */
+  const stored = useRef(new Map<string, Clip>());
 
   useEffect(() => {
     loadPros()
       .then(setPros)
       .catch(() => setError('Saved pro clips cannot be opened in this browser window.'));
+    loadMine()
+      .then((clips) => {
+        for (const c of clips) stored.current.set(c.id, c);
+        setMine((all) => [...clips.filter((c) => !all.some((a) => a.id === c.id)), ...all]);
+      })
+      .catch(() => undefined);
     return () => job.current?.abort();
   }, []);
+
+  // Keep the result for next time. The video is written once, later changes only touch the shots.
+  useEffect(() => {
+    mine.forEach((c, i) => {
+      const last = stored.current.get(c.id);
+      if (c.state !== 'done' || last === c) return;
+      stored.current.set(c.id, c);
+      saveMine(c, i, !last).catch(() => {
+        stored.current.delete(c.id);
+        setError('Your result works now, but there is no space to keep it on this phone. Save it in Maximus before you close Wingotto.');
+      });
+    });
+  }, [mine]);
 
   // Keep the phone awake: the browser pauses the work when the screen turns off.
   useEffect(() => {
@@ -168,7 +190,14 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     } catch {
       // Private window: the choice just is not remembered.
     }
-    setMine((all) => all.map((c) => (c.samples.length ? { ...c, shots: findShots(c.samples, h) } : c)));
+    setMine((all) =>
+      all.map((c) => {
+        if (!c.samples.length) return c;
+        // Shots I added myself stay, measured with the other hand.
+        const own = c.shots.flatMap((s) => (s.added ? (shotAt(c.samples, s.time, h, s) ?? []) : []));
+        return { ...c, shots: mergeShots(findShots(c.samples, h), own) };
+      })
+    );
   };
 
   const updatePro = (next: ProClip) => {
@@ -188,6 +217,23 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     const clip = pros.find((p) => p.id === id);
     if (!clip) return;
     updatePro({ ...clip, shots: edit(clip.shots) });
+  };
+
+  const addMissed = (clip: Clip, time: number, group: ShotGroup): boolean => {
+    const info = groupInfo(group);
+    const shot = shotAt(clip.samples, time, hand, { kind: info.kind, side: info.side });
+    if (!shot) return false;
+    editShots('me', clip.id, (all) => mergeShots(all, [shot]));
+    setPicked('all');
+    setSelected(`${clip.id} ${shot.time}`);
+    return true;
+  };
+
+  const deleteMine = (clip: Clip) => {
+    setMine((all) => all.filter((c) => c.id !== clip.id));
+    stored.current.delete(clip.id);
+    URL.revokeObjectURL(clip.url);
+    removeMine(clip.id).catch(() => setError('This video could not be removed.'));
   };
 
   const deletePro = (id: string) => {
@@ -229,7 +275,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
       <header className="h-14 px-4 border-b border-[#1F2937] bg-[#0E131D] flex items-center justify-between">
         <span className="font-display text-2xl font-bold">Wingotto</span>
         <button type="button" className="min-h-[44px] text-sm text-[#94A3B8] cursor-pointer" onClick={onManual}>
-          Manual tools
+          Manual tools (German)
         </button>
       </header>
       <main className="max-w-[760px] mx-auto px-4 py-6 space-y-8">
@@ -238,8 +284,13 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
             <>
               <h1 className="text-2xl font-bold leading-tight">Add videos of yourself</h1>
               <p className="text-[#CBD5E1] max-w-[60ch]">
-                Wingotto finds you by your long black socks, picks out your shots and tells you what to work on.
+                Wingotto finds you by your long dark socks, or asks you to tap yourself. Then it picks out your shots and tells you
+                what to work on.
               </p>
+              <ul className="list-disc pl-5 space-y-1 text-[#CBD5E1] max-w-[60ch]">
+                <li>Film from behind the court, phone sideways, with you as large as you can.</li>
+                <li>One short rally is enough. Short videos are ready much sooner.</li>
+              </ul>
               {wanted.length > 0 && (
                 <p className="text-[#CBD5E1] max-w-[60ch]">
                   Your issues in Maximus: <strong>{wanted.map((k) => MAXIMUS_FOCUS[k]).join(', ')}</strong>. Film those shots if you can.
@@ -283,7 +334,9 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               <div className="h-full bg-[#C6F135]" style={{ width: `${(working?.progress ?? 0) * 100}%` }} />
             </div>
             <div className="flex items-center gap-3">
-              <p className="text-sm text-[#94A3B8] flex-1">Keep this screen open.</p>
+              <p className="text-sm text-[#94A3B8] flex-1">
+                Keep this screen open. {working && <TimeLeft key={working.id + working.state} progress={working.progress} />}
+              </p>
               {working?.state === 'following' && (
                 <button type="button" className="tool" onClick={() => (stop.current = true)}>
                   Stop here and use this
@@ -352,11 +405,18 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
           </p>
         )}
 
+        {!busy && mine.some((c) => c.state === 'done') && (
+          <details className="border-t border-[#1F2937] pt-2">
+            <summary className="min-h-[44px] flex items-center font-semibold cursor-pointer">Missed a shot? Add it</summary>
+            <AddShot clips={mine.filter((c) => c.state === 'done')} onAdd={addMissed} />
+          </details>
+        )}
+
         {mine.length > 0 && (
           <details className="border-t border-[#1F2937] pt-2" open={mine.some((c) => c.state === 'nobody' || c.state === 'failed') || undefined}>
             <summary className="min-h-[44px] flex items-center font-semibold cursor-pointer">My videos: did it follow me?</summary>
             {mine.map((c) => (
-              <ClipCard key={c.id} clip={c} question="Tap yourself" busy={busy} onChoose={(i) => choose('me', c, i)} />
+              <ClipCard key={c.id} clip={c} question="Tap yourself" busy={busy} onChoose={(i) => choose('me', c, i)} onRemove={() => deleteMine(c)} />
             ))}
           </details>
         )}
@@ -442,6 +502,19 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
       </main>
     </div>
   );
+}
+
+/** One shot per moment: what I pointed at myself goes before what was found there. */
+const mergeShots = (found: Shot[], own: Shot[]) =>
+  [...found.filter((s) => !own.some((o) => Math.abs(o.time - s.time) < 0.4)), ...own].sort((a, b) => a.time - b.time);
+
+/** Rough time to go, from how long this step took so far. */
+function TimeLeft({ progress }: { progress: number }) {
+  const [start] = useState(() => performance.now());
+  const spent = (performance.now() - start) / 1000;
+  if (spent < 8 || progress < 0.04) return null;
+  const left = (spent * (1 - progress)) / progress;
+  return <>{left < 60 ? 'Less than a minute' : `About ${Math.round(left / 60)} min`} left for this step.</>;
 }
 
 const count = (n: number) => (n === 1 ? '1 shot' : `${n} shots`);
@@ -539,11 +612,13 @@ function ClipCard({
   question,
   busy,
   onChoose,
+  onRemove,
 }: {
   clip: Clip;
   question: string;
   busy: boolean;
   onChoose: (i: number) => void;
+  onRemove?: () => void;
 }) {
   const ask = clip.state === 'nobody' && clip.players.length > 0;
   return (
@@ -571,6 +646,11 @@ function ClipCard({
           busy={busy}
           onChoose={onChoose}
         />
+      )}
+      {onRemove && (
+        <button type="button" className="tool" disabled={busy} onClick={onRemove}>
+          <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this video
+        </button>
       )}
     </section>
   );
