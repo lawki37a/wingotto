@@ -118,7 +118,7 @@ export const RULES: Rule[] = [
     cue: 'Reach up with a longer arm',
     good: 'Your arm is long at contact',
     drill: '3 × 10 shadow swings with your arm fully up, then 20 lobs.',
-    usual: { overhead: 145, bandeja: 135, vibora: 135, smash: 155 },
+    usual: { overhead: 145, bandeja: 135, vibora: 135, smash: 145 },
   },
   {
     measure: 'elbow',
@@ -140,7 +140,7 @@ export const RULES: Rule[] = [
     cue: 'Hit the ball higher',
     good: 'You hit the ball high',
     drill: '20 lobs. Point at the ball with your free hand and hit it at the highest point you can reach.',
-    usual: { overhead: 0.7, bandeja: 0.6, vibora: 0.6, smash: 0.9 },
+    usual: { overhead: 0.7, bandeja: 0.6, vibora: 0.6, smash: 0.7 },
   },
   {
     measure: 'swing',
@@ -285,7 +285,7 @@ export function describe(m: Measure, v: number): string {
     case 'front':
       return `hand ${Math.round(v)} cm in front`;
     case 'ready':
-      return `hand ${v.toFixed(1)} torso above your hips after the shot`;
+      return `hand at your ${v < 0.25 ? 'hips' : v < 0.45 ? 'belly' : 'chest'} after the shot`;
     case 'swing':
       return `swing ${v.toFixed(1)}× torso length`;
   }

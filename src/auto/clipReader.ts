@@ -177,6 +177,8 @@ function seeBall(frame: HTMLCanvasElement, landmarks: NonNullable<BodySample['la
   const scale = torso / BALL_TORSO;
   const x = ((landmarks[11].x + landmarks[12].x) / 2) * frame.width - (side / 2) * scale;
   const y = ((landmarks[11].y + landmarks[12].y) / 2) * frame.height - (side / 2) * scale;
+  // Enlarging softly would wash out a ball of three pixels.
+  ctx.imageSmoothingEnabled = scale > 1;
   ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, side, side);
   ctx.drawImage(frame, x, y, side * scale, side * scale, 0, 0, side, side);
@@ -200,6 +202,7 @@ export async function followPlayer(
   let lastSeen = -1;
   let nextSearch = 0;
   const torsos: number[] = [];
+  let where: Body['landmarks'] | null = null;
   const steps = Math.floor(video.duration * SAMPLES_PER_SEC);
   for (let i = 0; i <= steps && !stopped(); i++) {
     const t = Math.min(video.duration - 0.01, i / SAMPLES_PER_SEC);
@@ -244,9 +247,11 @@ export async function followPlayer(
           ((l[11].y + l[12].y - l[23].y - l[24].y) / 2) * frame.height
         )
       );
-      // A bent body looks short for a moment; its size in the last second does not lie.
-      balls = seeBall(frame, l, Math.max(12, middle(torsos.slice(-SAMPLES_PER_SEC))));
+      where = l;
     }
+    // The body can be unreadable for a moment while the ball is not. A bent body looks short, so its
+    // usual size in the last second is used.
+    if (where && t - lastSeen < 0.5) balls = seeBall(frame, where, Math.max(12, middle(torsos.slice(-SAMPLES_PER_SEC))));
     samples.push({ time: t, landmarks: body?.landmarks ?? null, world: body?.worldLandmarks ?? null, aspect, balls });
     if (i % 5 === 0) onProgress(i / steps, t);
   }

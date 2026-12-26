@@ -81,7 +81,9 @@ export function ShotBrowser({
         <div className="flex-1 min-w-0 text-center" aria-live="polite">
           <h2 className="text-xl font-bold leading-tight">{own === 'overhead' ? 'Overhead' : info.label}</h2>
           <p className="text-sm text-[#94A3B8] truncate">
-            Shot {index + 1} of {list.length}, {time} in {now.clipName}
+            Shot {index + 1} of {list.length}
+            <br />
+            {time} in {now.clipName}
           </p>
         </div>
         <button type="button" className="tool min-w-[48px] justify-center" aria-label="Next shot" disabled={list.length < 2} onClick={() => step(1)}>
@@ -146,7 +148,7 @@ export function ShotBrowser({
         {verdict.unseen.length > 0 && `Not clear in this shot: ${verdict.unseen.map((r) => UNSEEN[r.measure]).join(', ')}. `}
         {!now.shot.ball && 'I did not see the ball here, so this may not be a real shot. '}
         I can’t see your grip, wrist or racket face.
-        {!fair.length && ` Add a pro clip of a ${info.label.toLowerCase().replace(', not sure which', '')} to compare.`}
+        {!fair.length && ' Add a pro clip of the same shot to compare.'}
       </p>
 
       <div className="flex gap-2">

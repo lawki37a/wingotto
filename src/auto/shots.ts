@@ -204,8 +204,8 @@ export function findShots(read: BodySample[], hand: Handedness): Shot[] {
   const net = towardsNet(samples);
   const shots: Shot[] = [];
   for (const k of findSwings(path, findHits(samples, hand))) {
-    const t = k.time;
-    const at = samples.find((s) => s.time === t);
+    let t = k.time;
+    let at = samples.find((s) => s.time === t);
     if (!at?.landmarks) continue;
     // Too many gaps around the swing: a wrong measurement is worse than a missed shot.
     const around = samples.filter((s) => Math.abs(s.time - t) <= 0.5);
@@ -219,12 +219,19 @@ export function findShots(read: BodySample[], hand: Handedness): Shot[] {
     const last = shots[shots.length - 1];
     // Lowering the arm after a big swing is not a second shot.
     if (last && !k.hit && t - last.time < MIN_GAP && last.reach > k.reach) continue;
-    const base = measure(samples, at, t, hand, swing);
+    let base = measure(samples, at, t, hand, swing);
     const kind = kindOf(
       base,
       { lift: rise(path, t), fresh: stood && (!last || t - last.time > 4), freeArm: freeArm(samples, t, hand), top: topHand(samples, t, hand) },
       k.hit
     );
+    if (k.hit && isOverhead(kind)) {
+      // The ball is small against the lights; an overhead is hit where the hand is highest.
+      const near = path.filter((p) => p.time >= k.time - 0.35 && p.time <= k.time + 0.07);
+      t = near.reduce((a, b) => (b.y > a.y ? b : a)).time;
+      at = samples.find((s) => s.time === t)!;
+      base = measure(samples, at, t, hand, swing);
+    }
     const side = isOverhead(kind) ? 'forehand' : ((k.hit && sideByBall(at, k.hit, hand)) ?? sideOf(samples, t, hand));
     shots.push({
       time: t,
@@ -265,7 +272,7 @@ function towardsNet(samples: BodySample[]): Way | null {
 }
 
 /** In a wide lunge it does not matter much which foot is nearer to the net. */
-const LUNGE = 2.1;
+const LUNGE = 1.7;
 
 function footwork(all: BodySample[], t: number, hand: Handedness, side: Side, net: Way): Pick<ShotMeasures, 'turn' | 'step'> {
   // +1 when the hitting side is the player's right
@@ -281,8 +288,8 @@ function footwork(all: BodySample[], t: number, hand: Handedness, side: Side, ne
       const f = facing(w);
       if (f) turns.push((right * Math.atan2(f.x * net.z - f.z * net.x, f.x * net.x + f.z * net.z) * 180) / Math.PI);
     }
-    // The step lands with the hit or just after it.
-    if (s.time > t - 0.08 && s.time < t + 0.22) {
+    // The step lands just after the hit.
+    if (s.time > t + 0.05 && s.time < t + 0.36) {
       const l = w[P.LEFT_SHOULDER];
       const r = w[P.RIGHT_SHOULDER];
       const wide = Math.max(0.25, Math.hypot(l.x - r.x, l.y - r.y, (l.z ?? 0) - (r.z ?? 0)));
