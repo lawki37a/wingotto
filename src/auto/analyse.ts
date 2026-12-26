@@ -12,7 +12,7 @@ export interface Clip {
   /** The followed body, kept so another hand needs no second reading */
   samples: BodySample[];
   shots: Shot[];
-  state: 'waiting' | 'looking' | 'following' | 'done' | 'nobody' | 'failed';
+  state: 'waiting' | 'looking' | 'following' | 'done' | 'nobody' | 'far' | 'failed';
   progress: number;
 }
 

@@ -6,6 +6,7 @@ import { advise, asGroup, cueFor, examplesFor, groupOf, judge, RULES } from './a
 import { findHits, findSpots } from './ball';
 import { bodyFits, lookDistance, mergeBoxes, sockShare, type Look, type Rgb } from './follow';
 import { fillGaps, findProShots, findShots, shotAt, guessSettings, kindOf, type BodySample, type Shot, type ShotKind } from './shots';
+import { savedTooFar } from './library';
 
 const rep = (c: Rgb, n = 10): Rgb[] => Array.from({ length: n }, () => c);
 
@@ -210,6 +211,15 @@ test('only the same shot from the same side is an example; overheads may share',
   assert.deepEqual(examplesFor('bhVolley', pros), [pros[1]]);
   assert.deepEqual(examplesFor('backhand', pros), []);
   assert.deepEqual(examplesFor('bandeja', pros), [pros[2]]);
+});
+
+test('a pro in a whole-match picture is no example, a close one is', () => {
+  const sized = (k: number) =>
+    swing([-0.5, 0], [0.6, 1]).map((s) => ({ ...s, landmarks: s.landmarks!.map((p) => ({ ...p, y: 0.5 + (p.y - 0.5) * k })) }));
+  // The test body is 0.3 of the picture from nose to ankle; TV match clips gave 0.12 to 0.18.
+  assert.equal(savedTooFar(sized(0.5)), true);
+  assert.equal(savedTooFar(sized(1.4)), false);
+  assert.equal(savedTooFar([]), false);
 });
 
 test('kinds I did not play give no advice', () => {

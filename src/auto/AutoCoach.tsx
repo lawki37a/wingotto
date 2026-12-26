@@ -5,7 +5,7 @@ import { AddShot } from './AddShot';
 import { advise, asGroup, cueFor, groupInfo, groupOf, GROUPS, type Group as ShotGroup } from './advice';
 import { follow as followClip, lookForPlayers, newClip, type Clip } from './analyse';
 import { loadModels, pickBySocks, pickMostVisible } from './clipReader';
-import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, type ProClip } from './library';
+import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, savedTooFar, tooFarToMeasure, type ProClip } from './library';
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
 import { GroupSelect, ShotBrowser, type MyShot } from './ShotBrowser';
 import { findProShots, findShots, guessSettings, shotAt, SLOW_MOTION, type ProSettings, type Shot } from './shots';
@@ -87,6 +87,11 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   /** Returns the clip with its shots, or null when this player could not be read. */
   const follow = useCallback(
     async (group: Group, clip: Clip, chosen: number, withHand: Handedness, signal: AbortSignal) => {
+      // A wrong example is worse than none, so a tiny player is not measured at all.
+      if (group === 'pro' && tooFarToMeasure(clip.players[chosen].height)) {
+        change(group, clip.id, { chosen, state: 'far', progress: 0, shots: [] });
+        return;
+      }
       change(group, clip.id, { chosen, state: 'following', progress: 0, shots: [] });
       stop.current = false;
       try {
@@ -242,15 +247,16 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     removePro(id).catch(() => setError('This pro clip could not be removed.'));
   };
 
+  const usable = useMemo(() => pros.filter((p) => !savedTooFar(p.samples)), [pros]);
   /** Clips read by the first version, which did not look for the ball */
-  const oldPros = pros.filter((p) => !p.samples.some((x) => x.balls));
+  const oldPros = usable.filter((p) => !p.samples.some((x) => x.balls));
   const readAgain = () => {
     for (const p of oldPros) known.current.set(p.id, p.settings);
     add('pro', oldPros.map((p) => ({ ...newClip(new File([p.blob], p.name, { type: p.blob.type })), id: p.id })));
   };
 
   const myShots = useMemo(() => mine.flatMap((c) => c.shots), [mine]);
-  const proShots = useMemo(() => pros.flatMap((p) => p.shots), [pros]);
+  const proShots = useMemo(() => usable.flatMap((p) => p.shots), [usable]);
   const [wanted, setWanted] = useState<MaximusKey[]>(focusFromLink);
   useEffect(() => {
     const read = () => setWanted(focusFromLink());
@@ -366,7 +372,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
             )}
             <ShotBrowser
               shots={browse}
-              pros={pros.flatMap((p) => p.shots.map((shot) => ({ url: proUrls.get(p.id)!, shot })))}
+              pros={usable.flatMap((p) => p.shots.map((shot) => ({ url: proUrls.get(p.id)!, shot })))}
               results={results}
               hand={hand}
               group={shownGroup}
@@ -424,7 +430,8 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
         <section className="space-y-3 border-t border-[#1F2937] pt-6">
           <h2 className="text-xl font-bold">Pro examples</h2>
           <p className="text-[#CBD5E1] max-w-[60ch]">
-            Add short clips of pros. Wingotto sorts them by shot, keeps them on this phone and compares you with them every time.
+            Add short clips where one pro is large in the picture. Wingotto sorts them by shot, keeps them on this phone and compares
+            you with them every time.
           </p>
           <ul className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1 text-sm">
             {GROUPS.filter((k) => k.id !== 'overhead').map((k) => (
@@ -446,6 +453,16 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               <ClipCard key={c.id} clip={c} question="Tap the pro" busy={busy} onChoose={(i) => choose('pro', c, i)} />
             ))}
           {pros.map((p) => {
+            if (!usable.includes(p))
+              return (
+                <section key={p.id} className="border-b border-[#1F2937] py-3 space-y-2">
+                  <h3 className="font-semibold truncate">{p.name}</h3>
+                  <p className="text-sm text-[#CBD5E1]">{TOO_FAR}</p>
+                  <button type="button" className="tool" disabled={busy} onClick={() => deletePro(p.id)}>
+                    <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this clip
+                  </button>
+                </section>
+              );
             const fresh = incoming.find((c) => c.id === p.id);
             return (
               <details key={p.id} className="border-b border-[#1F2937] py-2" open={!!fresh}>
@@ -503,6 +520,9 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     </div>
   );
 }
+
+const TOO_FAR =
+  'Not used: this shows the whole match, and the players are too small to measure. Add a clip where one pro is close.';
 
 /** One shot per moment: what I pointed at myself goes before what was found there. */
 const mergeShots = (found: Shot[], own: Shot[]) =>
@@ -628,6 +648,8 @@ function ClipCard({
         <span className="shrink-0 text-sm text-[#94A3B8]">
           {clip.state === 'done'
             ? count(clip.shots.length)
+            : clip.state === 'far'
+              ? 'Too far away'
             : clip.state === 'failed'
               ? 'Could not be read'
               : clip.state === 'nobody'
@@ -639,7 +661,8 @@ function ClipCard({
                   : 'Working'}
         </span>
       </div>
-      {clip.players.length > 0 && (
+      {clip.state === 'far' && <p className="text-sm text-[#CBD5E1]">{TOO_FAR}</p>}
+      {clip.players.length > 0 && clip.state !== 'far' && (
         <Players
           clip={clip}
           question={clip.chosen >= 0 ? `Wrong player? ${question}` : question}

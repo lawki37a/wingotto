@@ -13,6 +13,23 @@ export interface ProClip {
   savedAt: string;
 }
 
+/**
+ * A pro has to fill this share of the picture height. In a whole-match TV picture the players take up
+ * to a fifth, and the measured angles are guesses; in clips that show a shot they take 0.4 and more.
+ */
+const CLOSE = 0.28;
+
+export const tooFarToMeasure = (height: number) => height < CLOSE;
+
+/** The same check for a clip that was saved before it existed. */
+export function savedTooFar(samples: BodySample[]): boolean {
+  const heights = samples
+    .flatMap(({ landmarks: l }) => (l && l.length > 28 ? [Math.max(l[27].y, l[28].y) - l[0].y] : []))
+    .sort((a, b) => a - b);
+  // From nose to ankle is a bit less than the whole body.
+  return heights.length > 0 && tooFarToMeasure(heights[heights.length >> 1] / 0.88);
+}
+
 // Its own database, so the manual tools' reference clips stay untouched.
 const DB = 'wingotto-auto';
 const STORE = 'pros';
