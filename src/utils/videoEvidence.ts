@@ -30,12 +30,13 @@ function decoded(video: HTMLVideoElement, event: 'loadeddata' | 'seeked', signal
 
 export async function seekDecoded(video: HTMLVideoElement, time: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const t = Math.min(Math.max(0, time), video.duration);
+  const maxTime = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.01) : time;
+  const t = Math.min(Math.max(0, time), maxTime);
   if (!video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - t) < 0.0001) return;
   const ready = decoded(video, 'seeked', signal);
   video.currentTime = t;
   await ready;
-  if (Math.abs(video.currentTime - t) > 0.005) throw new Error('Andere Position gewählt.');
+  if (Math.abs(video.currentTime - t) > 0.1) throw new Error('Andere Position gewählt.');
 }
 
 /** No background seek ever advances the player's visible video. */
@@ -47,11 +48,15 @@ export async function withReader<T>(
   signal?.throwIfAborted();
   const video = document.createElement('video');
   video.muted = true;
+  video.defaultMuted = true;
   video.playsInline = true;
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
   video.preload = 'auto';
   try {
     const ready = decoded(video, 'loadeddata', signal);
     video.src = url;
+    video.load();
     await ready;
     return await work(video);
   } finally {

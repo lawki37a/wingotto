@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Trash2, Trophy, Video } from 'lucide-react';
 import type { Handedness } from '../types/padel';
-import { AddShot } from './AddShot';
+import { AddShot, type AddShotClip } from './AddShot';
 import { advise, asGroup, cueFor, groupInfo, groupOf, GROUPS, type Group as ShotGroup } from './advice';
 import { follow as followClip, lookForPlayers, newClip, type Clip } from './analyse';
-import { loadModels, pickBySocks, pickMostVisible } from './clipReader';
+import { loadModels, pickMostVisible, pickMyPlayers } from './clipReader';
 import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, savedTooFar, tooFarToMeasure, type ProClip } from './library';
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
-import { GroupSelect, ShotBrowser, type MyShot } from './ShotBrowser';
+import { GroupSelect, ShotBrowser, type MyShot, type ProShot } from './ShotBrowser';
 import { findProShots, findShots, guessSettings, shotAt, SLOW_MOTION, type ProSettings, type Shot } from './shots';
 
 const HAND_KEY = 'wingotto.myHandedness';
@@ -22,21 +22,41 @@ function savedHand(): Handedness {
 
 type Group = 'me' | 'pro';
 
+interface QueueJob {
+  group: Group;
+  clips: Clip[];
+  chosen?: number;
+  forceFar?: boolean;
+}
+
 export function AutoCoach({ onManual }: { onManual: () => void }) {
   const [mine, setMine] = useState<Clip[]>([]);
   const [incoming, setIncoming] = useState<Clip[]>([]);
   const [pros, setPros] = useState<ProClip[]>([]);
   const [hand, setHand] = useState<Handedness>(savedHand);
   const [busy, setBusy] = useState(false);
+  const [queuedCount, setQueuedCount] = useState(0);
   const [error, setError] = useState('');
-  const job = useRef<AbortController | null>(null);
-  const stop = useRef(false);
+
+  const queueRef = useRef<QueueJob[]>([]);
+  const drainingRef = useRef(false);
+  const activeJobRef = useRef<AbortController | null>(null);
+  const activeClipRef = useRef<{ group: Group; id: string } | null>(null);
+  const stopRef = useRef(false);
+  const unmountedRef = useRef(false);
+
+  const mineRef = useRef(mine);
+  const handRef = useRef(hand);
+  mineRef.current = mine;
+  handRef.current = hand;
+
   /** Hand and speed the person already set for a pro clip, kept when it is read again */
   const known = useRef(new Map<string, ProSettings>());
   /** My clips as they were last kept on this phone */
   const stored = useRef(new Map<string, Clip>());
 
   useEffect(() => {
+    unmountedRef.current = false;
     loadPros()
       .then(setPros)
       .catch(() => setError('Saved pro clips cannot be opened in this browser window.'));
@@ -46,7 +66,11 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
         setMine((all) => [...clips.filter((c) => !all.some((a) => a.id === c.id)), ...all]);
       })
       .catch(() => undefined);
-    return () => job.current?.abort();
+    return () => {
+      unmountedRef.current = true;
+      queueRef.current = [];
+      activeJobRef.current?.abort();
+    };
   }, []);
 
   // Keep the result for next time. The video is written once, later changes only touch the shots.
@@ -84,23 +108,28 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     (group === 'me' ? setMine : setIncoming)((all) => all.map((c) => (c.id === id ? { ...c, ...part } : c)));
   }, []);
 
-  /** Returns the clip with its shots, or null when this player could not be read. */
-  const follow = useCallback(
-    async (group: Group, clip: Clip, chosen: number, withHand: Handedness, signal: AbortSignal) => {
-      // A wrong example is worse than none, so a tiny player is not measured at all.
-      if (group === 'pro' && tooFarToMeasure(clip.players[chosen].height)) {
+  const syncQueuedCount = useCallback(() => {
+    const count = queueRef.current.reduce((sum, j) => sum + j.clips.length, 0);
+    setQueuedCount(count);
+  }, []);
+
+  /** Follow one player in a clip and store the detected shots. */
+  const followOne = useCallback(
+    async (group: Group, clip: Clip, chosen: number, withHand: Handedness, signal: AbortSignal, forceFar = false) => {
+      if (group === 'pro' && !forceFar && tooFarToMeasure(clip.players[chosen].height)) {
         change(group, clip.id, { chosen, state: 'far', progress: 0, shots: [] });
         return;
       }
+      activeClipRef.current = { group, id: clip.id };
       change(group, clip.id, { chosen, state: 'following', progress: 0, shots: [] });
-      stop.current = false;
+      stopRef.current = false;
       try {
         const samples = await followClip(
           clip,
           clip.players[chosen],
           signal,
           (progress) => change(group, clip.id, { progress }),
-          () => stop.current
+          () => stopRef.current
         );
         if (!samples.some((s) => s.landmarks)) throw new Error('Player lost');
         const settings = known.current.get(clip.id) ?? guessSettings(samples);
@@ -115,6 +144,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
             settings,
             shots,
             savedAt: new Date().toISOString(),
+            ...(forceFar ? { allowFar: true } : {}),
           };
           try {
             await savePro(saved);
@@ -125,67 +155,132 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
         }
       } catch {
         if (!signal.aborted) change(group, clip.id, { state: 'failed' });
+        else if (!unmountedRef.current) {
+          change(group, clip.id, { state: clip.players.length > 0 ? 'nobody' : 'failed', progress: 0 });
+        }
       }
     },
     [change]
   );
 
-  const start = useCallback(async (work: (signal: AbortSignal) => Promise<void>) => {
-    job.current?.abort();
-    const controller = new AbortController();
-    job.current = controller;
+  const drainQueue = useCallback(async () => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
     setError('');
     setBusy(true);
     try {
       await loadModels();
-      await work(controller.signal);
     } catch {
-      if (!controller.signal.aborted)
-        setError('Wingotto could not load. Check your internet connection and add the video again.');
-    } finally {
-      if (job.current === controller) setBusy(false);
+      drainingRef.current = false;
+      setBusy(false);
+      queueRef.current = [];
+      syncQueuedCount();
+      if (!unmountedRef.current) {
+        setError('Wingotto could not load. Check your internet connection and try again.');
+      }
+      return;
     }
-  }, []);
 
-  const add = useCallback(
+    while (queueRef.current.length > 0 && !unmountedRef.current) {
+      const job = queueRef.current.shift()!;
+      syncQueuedCount();
+      const controller = new AbortController();
+      activeJobRef.current = controller;
+
+      try {
+        if (job.chosen !== undefined) {
+          await followOne(job.group, job.clips[0], job.chosen, handRef.current, controller.signal, job.forceFar);
+          continue;
+        }
+
+        for (const clip of job.clips) {
+          if (controller.signal.aborted || unmountedRef.current) break;
+          activeClipRef.current = { group: job.group, id: clip.id };
+          change(job.group, clip.id, { state: 'looking', progress: 0 });
+          try {
+            clip.players = await lookForPlayers(clip, controller.signal, (progress) =>
+              change(job.group, clip.id, { progress })
+            );
+            change(job.group, clip.id, { players: clip.players, state: 'waiting', progress: 0 });
+          } catch {
+            if (controller.signal.aborted) {
+              if (!unmountedRef.current) change(job.group, clip.id, { state: 'failed', progress: 0 });
+              break;
+            }
+            change(job.group, clip.id, { state: 'failed', progress: 0 });
+          }
+        }
+
+        if (controller.signal.aborted || unmountedRef.current) continue;
+
+        if (job.group === 'me') {
+          const existing = mineRef.current.filter((c) => !job.clips.some((jc) => jc.id === c.id));
+          const pool = [...existing, ...job.clips];
+          const picks = pickMyPlayers(pool.map((c) => c.players));
+          for (const clip of job.clips) {
+            if (controller.signal.aborted || unmountedRef.current) break;
+            if (!clip.players.length) {
+              change('me', clip.id, { state: 'nobody' });
+              continue;
+            }
+            const pick = picks[pool.indexOf(clip)];
+            if (!pick) change('me', clip.id, { state: 'nobody' });
+            else await followOne('me', clip, clip.players.indexOf(pick), handRef.current, controller.signal);
+          }
+        } else {
+          for (const clip of job.clips) {
+            if (controller.signal.aborted || unmountedRef.current) break;
+            if (!clip.players.length) {
+              change('pro', clip.id, { state: 'nobody' });
+              continue;
+            }
+            const closePlayers = clip.players.filter((p) => !tooFarToMeasure(p.height));
+            const pick = pickMostVisible(closePlayers) ?? pickMostVisible(clip.players);
+            if (!pick) {
+              change('pro', clip.id, { state: 'nobody' });
+            } else {
+              await followOne('pro', clip, clip.players.indexOf(pick), handRef.current, controller.signal, job.forceFar);
+            }
+          }
+        }
+      } finally {
+        activeJobRef.current = null;
+        activeClipRef.current = null;
+      }
+    }
+
+    drainingRef.current = false;
+    if (!unmountedRef.current) {
+      setBusy(false);
+      syncQueuedCount();
+    }
+  }, [change, followOne, syncQueuedCount]);
+
+  const enqueue = useCallback(
     (group: Group, clips: Clip[]) => {
       if (!clips.length) return;
-      const earlier = group === 'me' ? mine : [];
       if (group === 'me') setMine((all) => [...all, ...clips]);
-      else setIncoming(clips);
-      void start(async (signal) => {
-        for (const clip of clips) {
-          change(group, clip.id, { state: 'looking' });
-          try {
-            clip.players = await lookForPlayers(clip, signal, (progress) =>
-              change(group, clip.id, { progress })
-            );
-            change(group, clip.id, { players: clip.players, state: 'waiting', progress: 0 });
-          } catch {
-            signal.throwIfAborted();
-            change(group, clip.id, { state: 'failed' });
-          }
-        }
-        const pool = [...earlier, ...clips];
-        const picks = group === 'me' ? pickBySocks(pool.map((c) => c.players)) : [];
-        for (const clip of clips) {
-          signal.throwIfAborted();
-          if (!clip.players.length) {
-            change(group, clip.id, { state: 'nobody' });
-            continue;
-          }
-          const pick = group === 'me' ? picks[pool.indexOf(clip)] : pickMostVisible(clip.players);
-          // Not sure who is me: ask with one tap instead of analysing a stranger.
-          if (!pick) change(group, clip.id, { state: 'nobody' });
-          else await follow(group, clip, clip.players.indexOf(pick), hand, signal);
-        }
-      });
+      else setIncoming((all) => [...all.filter((c) => !clips.some((n) => n.id === c.id)), ...clips]);
+      queueRef.current.push({ group, clips });
+      syncQueuedCount();
+      void drainQueue();
     },
-    [mine, hand, start, change, follow]
+    [drainQueue, syncQueuedCount]
   );
 
-  const choose = (group: Group, clip: Clip, chosen: number) =>
-    void start((signal) => follow(group, clip, chosen, hand, signal));
+  const choose = useCallback(
+    (group: Group, clip: Clip, chosen: number, forceFar = false) => {
+      change(group, clip.id, { state: 'waiting', chosen, progress: 0 });
+      queueRef.current.push({ group, clips: [clip], chosen, forceFar });
+      syncQueuedCount();
+      void drainQueue();
+    },
+    [change, drainQueue, syncQueuedCount]
+  );
+
+  const skipCurrent = () => {
+    activeJobRef.current?.abort();
+  };
 
   const changeHand = (h: Handedness) => {
     if (h === hand) return;
@@ -209,6 +304,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     setPros((all) => all.map((p) => (p.id === next.id ? next : p)));
     savePro(next).catch(() => setError('This change could not be saved on this phone.'));
   };
+
   const setPro = (clip: ProClip, part: Partial<ProSettings>) => {
     const settings = { ...clip.settings, ...part };
     updatePro({ ...clip, settings, shots: findProShots(clip.samples, settings) });
@@ -224,13 +320,26 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     updatePro({ ...clip, shots: edit(clip.shots) });
   };
 
-  const addMissed = (clip: Clip, time: number, group: ShotGroup): boolean => {
+  const addMissedMine = (clip: AddShotClip, time: number, group: ShotGroup): boolean => {
+    const found = mine.find((c) => c.id === clip.id);
+    if (!found) return false;
     const info = groupInfo(group);
-    const shot = shotAt(clip.samples, time, hand, { kind: info.kind, side: info.side });
+    const shot = shotAt(found.samples, time, hand, { kind: info.kind, side: info.side });
     if (!shot) return false;
-    editShots('me', clip.id, (all) => mergeShots(all, [shot]));
+    editShots('me', found.id, (all) => mergeShots(all, [shot]));
     setPicked('all');
-    setSelected(`${clip.id} ${shot.time}`);
+    setSelected(`${found.id} ${shot.time}`);
+    return true;
+  };
+
+  const addMissedPro = (clip: AddShotClip, time: number, group: ShotGroup): boolean => {
+    const found = pros.find((p) => p.id === clip.id);
+    if (!found) return false;
+    const info = groupInfo(group);
+    const shot = shotAt(found.samples, time, found.settings.hand, { kind: info.kind, side: info.side });
+    if (!shot) return false;
+    const withSlow = found.settings.slow > 1 ? { ...shot, slow: found.settings.slow } : shot;
+    updatePro({ ...found, shots: mergeShots(found.shots, [withSlow]) });
     return true;
   };
 
@@ -247,12 +356,19 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     removePro(id).catch(() => setError('This pro clip could not be removed.'));
   };
 
-  const usable = useMemo(() => pros.filter((p) => !savedTooFar(p.samples)), [pros]);
+  const dismissIncoming = (id: string) => {
+    const found = incoming.find((c) => c.id === id);
+    if (found) URL.revokeObjectURL(found.url);
+    setIncoming((all) => all.filter((c) => c.id !== id));
+  };
+
+  const usable = useMemo(() => pros.filter((p) => p.allowFar || !savedTooFar(p.samples)), [pros]);
+  const farSavedPros = useMemo(() => pros.filter((p) => !usable.includes(p)), [pros, usable]);
   /** Clips read by the first version, which did not look for the ball */
   const oldPros = usable.filter((p) => !p.samples.some((x) => x.balls));
   const readAgain = () => {
     for (const p of oldPros) known.current.set(p.id, p.settings);
-    add('pro', oldPros.map((p) => ({ ...newClip(new File([p.blob], p.name, { type: p.blob.type })), id: p.id })));
+    enqueue('pro', oldPros.map((p) => ({ ...newClip(new File([p.blob], p.name, { type: p.blob.type })), id: p.id })));
   };
 
   const myShots = useMemo(() => mine.flatMap((c) => c.shots), [mine]);
@@ -268,68 +384,142 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     () => mine.flatMap((c) => c.shots.map((shot) => ({ key: `${c.id} ${shot.time}`, clipId: c.id, clipName: c.name, url: c.url, shot }))),
     [mine]
   );
+  const proUrls = useProUrls(pros);
+  const browserPros = useMemo<ProShot[]>(
+    () =>
+      usable.flatMap((p) =>
+        p.shots.map((shot) => ({
+          clipId: p.id,
+          clipName: p.name,
+          hand: p.settings.hand,
+          url: proUrls.get(p.id)!,
+          shot,
+        }))
+      ),
+    [usable, proUrls]
+  );
+
   const [picked, setPicked] = useState<ShotGroup | 'all'>('all');
   const [selected, setSelected] = useState('');
   // A kind can disappear when its last shot gets another name.
   const shownGroup = picked !== 'all' && results.some((r) => r.group === picked) ? picked : 'all';
   const first = results.find((r) => r.fix.length);
   const working = busy ? [...mine, ...incoming].find((c) => c.state === 'looking' || c.state === 'following') : null;
-  const proUrls = useProUrls(pros);
+
+  const hasAnyClips = mine.length > 0 || pros.length > 0 || incoming.length > 0;
+  const mineStatus = useMemo(() => {
+    const reading = mine.some((c) => c.state === 'looking' || c.state === 'following' || c.state === 'waiting');
+    if (reading && !myShots.length) return 'Reading…';
+    if (myShots.length > 0) return count(myShots.length);
+    if (mine.some((c) => c.state === 'nobody' || c.state === 'failed')) return 'Needs a tap';
+    if (mine.length > 0) return 'No shots yet';
+    return 'Tap to upload';
+  }, [mine, myShots.length]);
+
+  const proStatus = useMemo(() => {
+    const reading = incoming.some((c) => !pros.some((p) => p.id === c.id) && (c.state === 'looking' || c.state === 'following' || c.state === 'waiting'));
+    if (reading && !proShots.length) return 'Reading…';
+    if (proShots.length > 0) return count(proShots.length);
+    if (incoming.some((c) => !pros.some((p) => p.id === c.id) && (c.state === 'nobody' || c.state === 'far' || c.state === 'failed')))
+      return 'Needs a tap';
+    if (usable.length > 0) return 'Pick shot';
+    return 'Add pro clip';
+  }, [incoming, pros, proShots.length, usable.length]);
+
+  const pendingIncoming = incoming.filter((c) => !pros.some((p) => p.id === c.id));
+  const actionMine = mine.filter((c) => c.state === 'nobody' || c.state === 'failed');
+  const actionIncoming = pendingIncoming.filter((c) => c.state === 'nobody' || c.state === 'far' || c.state === 'failed');
+  const emptyPros = usable.filter((p) => p.shots.length === 0);
+  const needsAction = actionMine.length > 0 || actionIncoming.length > 0 || emptyPros.length > 0 || farSavedPros.length > 0;
 
   return (
-    <div className="min-h-dvh bg-[#0B0F17] text-[#F3F5F8]">
-      <header className="h-14 px-4 border-b border-[#1F2937] bg-[#0E131D] flex items-center justify-between">
-        <span className="font-display text-2xl font-bold">Wingotto</span>
-        <button type="button" className="min-h-[44px] text-sm text-[#94A3B8] cursor-pointer" onClick={onManual}>
-          Manual tools (German)
-        </button>
-      </header>
-      <main className="max-w-[760px] mx-auto px-4 py-6 space-y-8">
-        <section className="space-y-3">
-          {!mine.length && (
-            <>
-              <h1 className="text-2xl font-bold leading-tight">Add videos of yourself</h1>
-              <p className="text-[#CBD5E1] max-w-[60ch]">
-                Wingotto finds you by your long dark socks, or asks you to tap yourself. Then it picks out your shots and tells you
-                what to work on.
-              </p>
-              <ul className="list-disc pl-5 space-y-1 text-[#CBD5E1] max-w-[60ch]">
-                <li>Film from behind the court, phone sideways, with you as large as you can.</li>
-                <li>One short rally is enough. Short videos are ready much sooner.</li>
-              </ul>
-              {wanted.length > 0 && (
-                <p className="text-[#CBD5E1] max-w-[60ch]">
-                  Your issues in Maximus: <strong>{wanted.map((k) => MAXIMUS_FOCUS[k]).join(', ')}</strong>. Film those shots if you can.
-                </p>
-              )}
-            </>
-          )}
-          <Pick label={mine.length ? 'Add more videos of me' : 'Choose my videos'} main={!mine.length} disabled={busy} onFiles={(f) => add('me', f.map(newClip))} />
-          <div className="flex items-center gap-2 text-sm text-[#CBD5E1]">
-            I play with my
+    <div className="min-h-dvh bg-[#0B0F17] text-[#F3F5F8] safe-bottom">
+      <header className="sticky top-0 z-20 border-b border-[#1F2937] bg-[#0E131D]/95 backdrop-blur-md safe-top">
+        <div className="max-w-[760px] mx-auto px-4 h-14 flex items-center justify-between gap-3">
+          <span className="font-display text-2xl font-bold tracking-tight">Wingotto</span>
+          <div role="group" aria-label="Playing hand" className="flex items-center rounded-xl bg-[#0B0F17] p-0.5 border border-[#233046]">
             {(['right', 'left'] as const).map((h) => (
-              <button key={h} type="button" className="tool" aria-pressed={hand === h} disabled={busy} onClick={() => changeHand(h)}>
-                {h === 'right' ? 'Right hand' : 'Left hand'}
+              <button
+                key={h}
+                type="button"
+                aria-pressed={hand === h}
+                onClick={() => changeHand(h)}
+                className={`min-h-[44px] min-w-[54px] px-3 rounded-[10px] text-xs font-semibold cursor-pointer transition-colors ${
+                  hand === h ? 'bg-[#C6F135] text-[#0B0F17]' : 'text-[#CBD5E1]'
+                }`}
+              >
+                {h === 'right' ? 'Right' : 'Left'}
               </button>
             ))}
           </div>
+        </div>
+      </header>
+
+      <main className="max-w-[760px] mx-auto px-4 py-4 space-y-5">
+        <section className="space-y-3" aria-label="Upload clips">
+          {!hasAnyClips && (
+            <div className="space-y-1 pt-1">
+              <h1 className="text-2xl font-bold leading-tight text-balance">Compare your shot with a pro</h1>
+              <p className="text-sm text-[#CBD5E1]">Upload your clip and any pro clip. Everything stays on your phone.</p>
+              {wanted.length > 0 && (
+                <p className="text-xs text-[#94A3B8] pt-1">
+                  Focus from Maximus: <strong className="text-[#E2E8F0]">{wanted.map((k) => MAXIMUS_FOCUS[k]).join(', ')}</strong>
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <SlotPicker
+              label="My clip"
+              status={mineStatus}
+              compact={hasAnyClips}
+              tone="mine"
+              filled={myShots.length > 0}
+              onFiles={(f) => enqueue('me', f.map(newClip))}
+            />
+            <SlotPicker
+              label="Pro clip"
+              status={proStatus}
+              compact={hasAnyClips}
+              tone="pro"
+              filled={proShots.length > 0}
+              onFiles={(f) => enqueue('pro', f.map(newClip))}
+            />
+          </div>
+
+          {!hasAnyClips && (
+            <p className="text-xs text-[#94A3B8] text-center">
+              Best: one short rally filmed from behind the court, landscape.
+            </p>
+          )}
         </section>
 
         {error && (
-          <p role="alert" className="text-[#FBBF24]">
+          <p role="alert" className="rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-3 py-2.5 text-sm text-[#FDE68A]">
             {error}
           </p>
         )}
+
         {busy && (
-          <section aria-live="polite" className="space-y-2">
-            <p className="flex items-center gap-2 font-semibold">
-              <Loader2 className="w-4 h-4 animate-spin text-[#C6F135]" aria-hidden="true" />
-              {!working
-                ? 'Getting ready'
-                : working.state === 'looking'
-                  ? `Looking for the players in ${working.name}`
-                  : `Reading the shots in ${working.name}`}
-            </p>
+          <section aria-live="polite" className="rounded-xl border border-[#233046] bg-[#121824] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="flex items-center gap-2 text-sm font-semibold min-w-0">
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#C6F135]" aria-hidden="true" />
+                <span className="truncate">
+                  {!working
+                    ? 'Getting ready…'
+                    : working.state === 'looking'
+                      ? `Finding players in ${working.name}`
+                      : `Reading shots in ${working.name}`}
+                </span>
+              </p>
+              {queuedCount > 0 && (
+                <span className="shrink-0 rounded-full bg-[#1F2937] px-2 py-0.5 text-[11px] font-semibold text-[#CBD5E1] tabular-nums">
+                  +{queuedCount} queued
+                </span>
+              )}
+            </div>
             <div
               role="progressbar"
               aria-valuemin={0}
@@ -337,42 +527,117 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               aria-valuenow={Math.round((working?.progress ?? 0) * 100)}
               className="h-2 rounded-full bg-[#1F2937] overflow-hidden"
             >
-              <div className="h-full bg-[#C6F135]" style={{ width: `${(working?.progress ?? 0) * 100}%` }} />
+              <div className="h-full bg-[#C6F135] transition-[width] duration-150" style={{ width: `${(working?.progress ?? 0) * 100}%` }} />
             </div>
-            <div className="flex items-center gap-3">
-              <p className="text-sm text-[#94A3B8] flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#94A3B8]">
                 Keep this screen open. {working && <TimeLeft key={working.id + working.state} progress={working.progress} />}
               </p>
-              {working?.state === 'following' && (
-                <button type="button" className="tool" onClick={() => (stop.current = true)}>
-                  Stop here and use this
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {working?.state === 'following' && (
+                  <button type="button" className="tool text-xs px-2.5" onClick={() => (stopRef.current = true)}>
+                    Stop &amp; use so far
+                  </button>
+                )}
+                {working && (
+                  <button type="button" className="tool text-xs px-2.5" onClick={skipCurrent}>
+                    Skip
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         )}
 
+        {needsAction && (
+          <section className="rounded-xl border border-[#FBBF24]/40 bg-[#121824] p-3.5 space-y-4" aria-label="Action needed">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#FBBF24]">
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Action needed
+            </div>
+
+            {actionMine.map((c) => (
+              <ClipCard
+                key={c.id}
+                clip={c}
+                question={`Tap yourself in ${c.name}`}
+                busy={false}
+                onChoose={(i) => choose('me', c, i)}
+                onRemove={() => deleteMine(c)}
+              />
+            ))}
+
+            {actionIncoming.map((c) => (
+              <ClipCard
+                key={c.id}
+                clip={c}
+                question={c.state === 'far' ? `Pro looks far away in ${c.name}` : `Tap the pro in ${c.name}`}
+                busy={false}
+                onChoose={(i) => choose('pro', c, i, c.state === 'far')}
+                onUseAnyway={
+                  c.state === 'far' && c.players.length > 0
+                    ? () => choose('pro', c, c.chosen >= 0 ? c.chosen : 0, true)
+                    : undefined
+                }
+                onRemove={() => dismissIncoming(c.id)}
+              />
+            ))}
+
+            {farSavedPros.map((p) => (
+              <div key={p.id} className="space-y-2 border-t border-[#1F2937] pt-3 first:border-t-0 first:pt-0">
+                <p className="text-sm font-semibold truncate">Pro looks far away in {p.name}</p>
+                <p className="text-xs text-[#CBD5E1]">Angles can be rougher on wide shots, or pick a closer clip.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="tool" onClick={() => updatePro({ ...p, allowFar: true })}>
+                    Use anyway
+                  </button>
+                  <button type="button" className="tool" onClick={() => deletePro(p.id)}>
+                    <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {emptyPros.map((p) => {
+              const url = proUrls.get(p.id);
+              return (
+                <div key={p.id} className="space-y-2 border-t border-[#1F2937] pt-3 first:border-t-0 first:pt-0">
+                  <p className="text-sm font-semibold truncate">No shot auto-found in {p.name}</p>
+                  <p className="text-xs text-[#CBD5E1]">Slide to the pro’s hit moment and add it so you can compare right away.</p>
+                  {url && (
+                    <AddShot
+                      clips={[{ id: p.id, name: p.name, url }]}
+                      onAdd={addMissedPro}
+                      successText="Added pro shot. Comparing above!"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        )}
+
         {browse.length > 0 && (
-          <>
-            {first && (
-              <section className="space-y-2">
-                <p className="text-sm text-[#94A3B8]">Your main point</p>
-                <h1 className="text-2xl font-bold leading-tight text-balance">{cueFor(first.fix[0].rule, first.group, hand)}</h1>
-                <button
-                  type="button"
-                  className="tool"
-                  onClick={() => {
-                    setPicked(first.group);
-                    setSelected('');
-                  }}
-                >
-                  Show my {(first.shots > 1 ? groupInfo(first.group).plural : groupInfo(first.group).label).toLowerCase()}
-                </button>
-              </section>
+          <div className="space-y-3">
+            {results.length > 1 && first && shownGroup !== first.group && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPicked(first.group);
+                  setSelected('');
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-[#FBBF24]/35 bg-[#FBBF24]/10 px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-xs font-semibold text-[#FDE68A] truncate">
+                  Top focus: <span className="text-[#F8FAFC]">{cueFor(first.fix[0].rule, first.group, hand)}</span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0 text-[#FBBF24]" aria-hidden="true" />
+              </button>
             )}
+
             <ShotBrowser
               shots={browse}
-              pros={usable.flatMap((p) => p.shots.map((shot) => ({ url: proUrls.get(p.id)!, shot })))}
+              pros={browserPros}
               results={results}
               hand={hand}
               group={shownGroup}
@@ -384,145 +649,201 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               onSelect={setSelected}
               onRename={(s, g) => {
                 editShots('me', s.clipId, (all) => all.map((x) => (x.time === s.shot.time ? { ...x, ...asGroup(g) } : x)));
-                // Stay with this shot under its new name.
                 if (picked !== 'all') setPicked(g);
                 setSelected(s.key);
               }}
               onRemove={(s) => editShots('me', s.clipId, (all) => all.filter((x) => x.time !== s.shot.time))}
+              onMatchProShot={(clipId, shotTime, group) => {
+                const clip = pros.find((p) => p.id === clipId);
+                if (!clip) return;
+                updatePro({
+                  ...clip,
+                  shots: clip.shots.map((x) => (x.time === shotTime ? { ...x, ...asGroup(group) } : x)),
+                });
+              }}
+              onToggleProHand={(clipId) => {
+                const clip = pros.find((p) => p.id === clipId);
+                if (!clip) return;
+                setPro(clip, { hand: clip.settings.hand === 'right' ? 'left' : 'right' });
+              }}
             />
-          </>
+          </div>
         )}
+
+        {!busy && mine.some((c) => c.state === 'done') && !myShots.length && (
+          <p className="rounded-xl border border-[#233046] bg-[#121824] p-3.5 text-sm text-[#CBD5E1]">
+            No clear shots found yet. Short clips with you larger in frame work best—or add the hit moment below.
+          </p>
+        )}
+
         {!busy && results.length > 0 && (
-          <div className="space-y-2">
+          <div className="rounded-xl border border-[#233046] bg-[#121824] p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold">Save progress in Maximus</p>
+              <p className="text-xs text-[#94A3B8]">Sends text cues only. Videos stay on your phone.</p>
+            </div>
             <a
               href={maximusLink(results, hand)}
               target="_blank"
               rel="noopener"
-              className="w-full min-h-[56px] rounded-xl px-4 font-semibold flex items-center justify-center gap-2 bg-[#C6F135] text-[#0B0F17]"
+              className="tool primary shrink-0 px-4 whitespace-nowrap"
             >
-              Save in Maximus
+              Save
             </a>
-            <p className="text-sm text-[#94A3B8]">Adds these points to your issues there and shows a drill for each. Your videos are not sent.</p>
           </div>
-        )}
-        {!busy && mine.some((c) => c.state === 'done') && !myShots.length && (
-          <p className="text-[#CBD5E1]">
-            No clear shots found. Clips where you are larger in the picture work best, and check below that Wingotto followed you.
-          </p>
         )}
 
         {!busy && mine.some((c) => c.state === 'done') && (
           <details className="border-t border-[#1F2937] pt-2">
-            <summary className="min-h-[44px] flex items-center font-semibold cursor-pointer">Missed a shot? Add it</summary>
-            <AddShot clips={mine.filter((c) => c.state === 'done')} onAdd={addMissed} />
+            <summary className="min-h-[44px] flex items-center font-semibold text-sm cursor-pointer">
+              Missed a shot? Add it
+            </summary>
+            <AddShot
+              clips={mine.filter((c) => c.state === 'done').map((c) => ({ id: c.id, name: c.name, url: c.url }))}
+              onAdd={addMissedMine}
+            />
           </details>
         )}
 
-        {mine.length > 0 && (
-          <details className="border-t border-[#1F2937] pt-2" open={mine.some((c) => c.state === 'nobody' || c.state === 'failed') || undefined}>
-            <summary className="min-h-[44px] flex items-center font-semibold cursor-pointer">My videos: did it follow me?</summary>
-            {mine.map((c) => (
-              <ClipCard key={c.id} clip={c} question="Tap yourself" busy={busy} onChoose={(i) => choose('me', c, i)} onRemove={() => deleteMine(c)} />
-            ))}
-          </details>
-        )}
+        {hasAnyClips && (
+          <details className="border-t border-[#1F2937] pt-2">
+            <summary className="min-h-[44px] flex items-center font-semibold text-sm cursor-pointer">
+              Manage clips ({mine.length + pros.length + pendingIncoming.length})
+            </summary>
+            <div className="space-y-5 pt-2 pb-3">
+              {mine.length > 0 && (
+                <div className="space-y-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wide text-[#94A3B8]">My videos</h2>
+                  {mine.map((c) => (
+                    <ClipCard
+                      key={c.id}
+                      clip={c}
+                      question="Tap yourself"
+                      busy={false}
+                      onChoose={(i) => choose('me', c, i)}
+                      onRemove={() => deleteMine(c)}
+                    />
+                  ))}
+                </div>
+              )}
 
-        <section className="space-y-3 border-t border-[#1F2937] pt-6">
-          <h2 className="text-xl font-bold">Pro examples</h2>
-          <p className="text-[#CBD5E1] max-w-[60ch]">
-            Add short clips where one pro is large in the picture. Wingotto sorts them by shot, keeps them on this phone and compares
-            you with them every time.
-          </p>
-          <ul className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1 text-sm">
-            {GROUPS.filter((k) => k.id !== 'overhead').map((k) => (
-              <li key={k.id} className="flex justify-between border-b border-[#1F2937] py-1.5">
-                {k.plural}
-                <span className="tabular-nums text-[#CBD5E1]">{proShots.filter((s) => groupOf(s) === k.id).length}</span>
-              </li>
-            ))}
-          </ul>
-          {oldPros.length > 0 && !busy && (
-            <button type="button" className="tool" onClick={readAgain}>
-              Read my {oldPros.length === 1 ? 'pro clip' : `${oldPros.length} pro clips`} again, now with the ball
-            </button>
-          )}
-          <Pick label="Add pro videos" disabled={busy} onFiles={(f) => add('pro', f.map(newClip))} />
-          {incoming
-            .filter((c) => !pros.some((p) => p.id === c.id))
-            .map((c) => (
-              <ClipCard key={c.id} clip={c} question="Tap the pro" busy={busy} onChoose={(i) => choose('pro', c, i)} />
-            ))}
-          {pros.map((p) => {
-            if (!usable.includes(p))
-              return (
-                <section key={p.id} className="border-b border-[#1F2937] py-3 space-y-2">
-                  <h3 className="font-semibold truncate">{p.name}</h3>
-                  <p className="text-sm text-[#CBD5E1]">{TOO_FAR}</p>
-                  <button type="button" className="tool" disabled={busy} onClick={() => deletePro(p.id)}>
-                    <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this clip
+              <div className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-[#94A3B8]">Pro clips</h2>
+                {oldPros.length > 0 && !busy && (
+                  <button type="button" className="tool w-full" onClick={readAgain}>
+                    Re-read {oldPros.length === 1 ? 'pro clip' : `${oldPros.length} pro clips`} with ball detection
                   </button>
-                </section>
-              );
-            const fresh = incoming.find((c) => c.id === p.id);
-            return (
-              <details key={p.id} className="border-b border-[#1F2937] py-2" open={!!fresh}>
-                <summary className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
-                  <span className="truncate">{p.name}</span>
-                  <span className="shrink-0 text-sm text-[#94A3B8]">{count(p.shots.length)}</span>
-                </summary>
-                <div className="space-y-3 pb-2">
-                  {fresh && <Players clip={fresh} question="Wrong player? Tap the pro" busy={busy} onChoose={(i) => choose('pro', fresh, i)} />}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(['right', 'left'] as const).map((h) => (
-                      <button key={h} type="button" className="tool" aria-pressed={p.settings.hand === h} onClick={() => setPro(p, { hand: h })}>
-                        {h === 'right' ? 'Right-handed' : 'Left-handed'}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      className="tool"
-                      aria-pressed={p.settings.slow > 1}
-                      onClick={() => setPro(p, { slow: p.settings.slow > 1 ? 1 : SLOW_MOTION })}
-                    >
-                      Slow motion
-                    </button>
-                  </div>
-                  {p.shots.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-sm text-[#CBD5E1]">This clip shows</p>
-                      <div className="flex flex-wrap gap-2">
-                        {GROUPS.map((k) => (
+                )}
+                {pendingIncoming.map((c) => (
+                  <ClipCard
+                    key={c.id}
+                    clip={c}
+                    question="Tap the pro"
+                    busy={false}
+                    onChoose={(i) => choose('pro', c, i, c.state === 'far')}
+                    onUseAnyway={
+                      c.state === 'far' && c.players.length > 0
+                        ? () => choose('pro', c, c.chosen >= 0 ? c.chosen : 0, true)
+                        : undefined
+                    }
+                    onRemove={() => dismissIncoming(c.id)}
+                  />
+                ))}
+                {pros.map((p) => {
+                  const fresh = incoming.find((c) => c.id === p.id);
+                  const url = proUrls.get(p.id);
+                  return (
+                    <details key={p.id} className="border-t border-[#1F2937] pt-2">
+                      <summary className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer text-sm">
+                        <span className="truncate font-medium">{p.name}</span>
+                        <span className="shrink-0 text-xs text-[#94A3B8]">{count(p.shots.length)}</span>
+                      </summary>
+                      <div className="space-y-3 pb-2 pt-1">
+                        {fresh && fresh.players.length > 0 && (
+                          <Players
+                            clip={fresh}
+                            question="Wrong player? Tap the pro"
+                            busy={false}
+                            onChoose={(i) => choose('pro', fresh, i, !!p.allowFar)}
+                          />
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {(['right', 'left'] as const).map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              className="tool"
+                              aria-pressed={p.settings.hand === h}
+                              onClick={() => setPro(p, { hand: h })}
+                            >
+                              {h === 'right' ? 'Right-handed' : 'Left-handed'}
+                            </button>
+                          ))}
                           <button
-                            key={k.id}
                             type="button"
                             className="tool"
-                            aria-pressed={p.shots.every((s) => groupOf(s) === k.id)}
-                            onClick={() => updatePro({ ...p, shots: p.shots.map((s) => ({ ...s, ...asGroup(k.id) })) })}
+                            aria-pressed={p.settings.slow > 1}
+                            onClick={() => setPro(p, { slow: p.settings.slow > 1 ? 1 : SLOW_MOTION })}
                           >
-                            {k.id === 'overhead' ? 'Overheads' : k.plural}
+                            Slow motion
                           </button>
-                        ))}
+                        </div>
+                        {p.shots.length > 0 && (
+                          <div className="space-y-2">
+                            <p className="text-xs text-[#CBD5E1]">Set all shots in this clip to</p>
+                            <div className="flex flex-wrap gap-2">
+                              {GROUPS.map((k) => (
+                                <button
+                                  key={k.id}
+                                  type="button"
+                                  className="tool text-xs"
+                                  aria-pressed={p.shots.every((s) => groupOf(s) === k.id)}
+                                  onClick={() => updatePro({ ...p, shots: p.shots.map((s) => ({ ...s, ...asGroup(k.id) })) })}
+                                >
+                                  {k.id === 'overhead' ? 'Overheads' : k.plural}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <Shots shots={p.shots} onEdit={(edit) => editShots('pro', p.id, edit)} />
+                        {url && (
+                          <details className="border-t border-[#1F2937] pt-2">
+                            <summary className="min-h-[40px] flex items-center text-xs font-semibold cursor-pointer text-[#CBD5E1]">
+                              Add a shot in this pro clip
+                            </summary>
+                            <AddShot
+                              clips={[{ id: p.id, name: p.name, url }]}
+                              onAdd={addMissedPro}
+                              successText="Added pro shot."
+                            />
+                          </details>
+                        )}
+                        <button type="button" className="tool" onClick={() => deletePro(p.id)}>
+                          <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this clip
+                        </button>
                       </div>
-                    </div>
-                  )}
-                  {!p.shots.length && <p className="text-sm text-[#CBD5E1]">No shots found. Check the player, the hand and slow motion.</p>}
-                  <Shots shots={p.shots} onEdit={(edit) => editShots('pro', p.id, edit)} />
-                  <button type="button" className="tool" disabled={busy} onClick={() => deletePro(p.id)}>
-                    <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this clip
-                  </button>
-                </div>
-              </details>
-            );
-          })}
-        </section>
-        <p className="text-sm text-[#94A3B8]">Your videos stay on this phone.</p>
+                    </details>
+                  );
+                })}
+                {!pros.length && !pendingIncoming.length && (
+                  <p className="text-xs text-[#94A3B8]">No pro clips saved yet.</p>
+                )}
+              </div>
+            </div>
+          </details>
+        )}
+
+        <footer className="border-t border-[#1F2937] pt-4 flex items-center justify-between gap-3 text-xs text-[#94A3B8]">
+          <span>Your videos stay on this phone.</span>
+          <button type="button" className="min-h-[44px] px-2 text-[#94A3B8] underline underline-offset-4 cursor-pointer" onClick={onManual}>
+            Manual tools (German)
+          </button>
+        </footer>
       </main>
     </div>
   );
 }
-
-const TOO_FAR =
-  'Not used: this shows the whole match, and the players are too small to measure. Add a clip where one pro is close.';
 
 /** One shot per moment: what I pointed at myself goes before what was found there. */
 const mergeShots = (found: Shot[], own: Shot[]) =>
@@ -534,7 +855,7 @@ function TimeLeft({ progress }: { progress: number }) {
   const spent = (performance.now() - start) / 1000;
   if (spent < 8 || progress < 0.04) return null;
   const left = (spent * (1 - progress)) / progress;
-  return <>{left < 60 ? 'Less than a minute' : `About ${Math.round(left / 60)} min`} left for this step.</>;
+  return <>{left < 60 ? 'Less than a minute' : `About ${Math.round(left / 60)} min`} left.</>;
 }
 
 const count = (n: number) => (n === 1 ? '1 shot' : `${n} shots`);
@@ -553,30 +874,49 @@ function useProUrls(pros: ProClip[]): Map<string, string> {
   return urls.current;
 }
 
-function Pick({
+function SlotPicker({
   label,
-  main,
-  disabled,
+  status,
+  compact,
+  tone,
+  filled,
   onFiles,
 }: {
   label: string;
-  main?: boolean;
-  disabled: boolean;
+  status: string;
+  compact: boolean;
+  tone: 'mine' | 'pro';
+  filled: boolean;
   onFiles: (files: File[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const accentBorder =
+    tone === 'mine'
+      ? filled
+        ? 'border-[#C6F135]/45 bg-[#121824]'
+        : 'border-[#C6F135] bg-[#C6F135]/10'
+      : filled
+        ? 'border-[#38BDF8]/45 bg-[#121824]'
+        : 'border-[#38BDF8]/60 bg-[#38BDF8]/10';
+  const iconColor = tone === 'mine' ? 'text-[#C6F135]' : 'text-[#38BDF8]';
+  const Icon = filled ? CheckCircle2 : tone === 'mine' ? Video : Trophy;
+
   return (
     <>
       <button
         type="button"
-        disabled={disabled}
         onClick={() => input.current?.click()}
-        className={`w-full min-h-[56px] rounded-xl px-4 font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-default ${
-          main ? 'bg-[#C6F135] text-[#0B0F17]' : 'border border-[#334155] bg-[#182130]'
+        className={`w-full rounded-2xl border px-3.5 py-3 flex cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#38BDF8] focus-visible:outline-offset-2 ${accentBorder} ${
+          compact
+            ? 'min-h-[68px] items-center gap-2.5 text-left'
+            : 'min-h-[112px] flex-col items-center justify-center gap-1.5 text-center'
         }`}
       >
-        <Upload className="w-5 h-5" aria-hidden="true" />
-        {label}
+        <Icon className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} shrink-0 ${iconColor}`} aria-hidden="true" />
+        <span className="min-w-0">
+          <span className="block text-sm font-bold text-[#F8FAFC] leading-tight">{label}</span>
+          <span className="block text-xs text-[#CBD5E1] truncate mt-0.5">{status}</span>
+        </span>
       </button>
       <input
         ref={input}
@@ -584,7 +924,7 @@ function Pick({
         accept="video/*"
         multiple
         hidden
-        aria-label={label}
+        aria-label={`Upload ${label}`}
         onChange={(e) => {
           onFiles(Array.from(e.target.files ?? []));
           e.target.value = '';
@@ -607,7 +947,7 @@ function Players({
 }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm text-[#CBD5E1]">{question}</p>
+      <p className="text-xs text-[#CBD5E1]">{question}</p>
       <div className="flex gap-2 overflow-x-auto pb-1">
         {clip.players.map((p, i) => (
           <button
@@ -619,7 +959,7 @@ function Players({
             onClick={() => onChoose(i)}
             className="shrink-0 rounded-lg overflow-hidden border-2 border-transparent aria-pressed:border-[#C6F135] cursor-pointer disabled:cursor-default"
           >
-            <img src={p.thumb} alt="" width={72} height={108} />
+            <img src={p.thumb} alt="" width={72} height={108} className="block object-cover" />
           </button>
         ))}
       </div>
@@ -632,50 +972,61 @@ function ClipCard({
   question,
   busy,
   onChoose,
+  onUseAnyway,
   onRemove,
 }: {
   clip: Clip;
   question: string;
   busy: boolean;
   onChoose: (i: number) => void;
+  onUseAnyway?: () => void;
   onRemove?: () => void;
 }) {
   const ask = clip.state === 'nobody' && clip.players.length > 0;
   return (
-    <section className="space-y-3 border-t border-[#1F2937] pt-4">
-      <div className="flex justify-between gap-3">
-        <h3 className="font-semibold truncate">{clip.name}</h3>
-        <span className="shrink-0 text-sm text-[#94A3B8]">
+    <div className="space-y-2.5 border-t border-[#1F2937] pt-3 first:border-t-0 first:pt-0">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold truncate">{clip.name}</h3>
+        <span className="shrink-0 text-xs text-[#94A3B8]">
           {clip.state === 'done'
             ? count(clip.shots.length)
             : clip.state === 'far'
               ? 'Too far away'
-            : clip.state === 'failed'
-              ? 'Could not be read'
-              : clip.state === 'nobody'
-                ? ask
-                  ? 'Needs one tap'
-                  : 'No players found'
-                : clip.state === 'waiting'
-                  ? 'Waiting'
-                  : 'Working'}
+              : clip.state === 'failed'
+                ? 'Could not read'
+                : clip.state === 'nobody'
+                  ? ask
+                    ? 'Tap player'
+                    : 'No player found'
+                  : clip.state === 'waiting'
+                    ? 'Queued'
+                    : 'Reading…'}
         </span>
       </div>
-      {clip.state === 'far' && <p className="text-sm text-[#CBD5E1]">{TOO_FAR}</p>}
-      {clip.players.length > 0 && clip.state !== 'far' && (
+      {clip.state === 'far' && (
+        <p className="text-xs text-[#CBD5E1]">The player looks small in this clip. Tap them anyway or pick a closer clip.</p>
+      )}
+      {clip.players.length > 0 && (
         <Players
           clip={clip}
-          question={clip.chosen >= 0 ? `Wrong player? ${question}` : question}
+          question={clip.chosen >= 0 && clip.state === 'done' ? `Wrong player? ${question}` : question}
           busy={busy}
           onChoose={onChoose}
         />
       )}
-      {onRemove && (
-        <button type="button" className="tool" disabled={busy} onClick={onRemove}>
-          <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove this video
-        </button>
-      )}
-    </section>
+      <div className="flex flex-wrap gap-2">
+        {onUseAnyway && (
+          <button type="button" className="tool" disabled={busy} onClick={onUseAnyway}>
+            Use anyway
+          </button>
+        )}
+        {onRemove && (
+          <button type="button" className="tool" disabled={busy} onClick={onRemove}>
+            <Trash2 className="w-4 h-4" aria-hidden="true" /> Remove
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

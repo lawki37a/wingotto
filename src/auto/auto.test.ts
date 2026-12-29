@@ -5,6 +5,7 @@ import type { NormalizedLandmark } from '../types/padel';
 import { advise, asGroup, cueFor, examplesFor, groupOf, judge, RULES } from './advice';
 import { findHits, findSpots } from './ball';
 import { bodyFits, lookDistance, mergeBoxes, sockShare, type Look, type Rgb } from './follow';
+import { pickMyPlayers, type Player } from './clipReader';
 import { fillGaps, findProShots, findShots, shotAt, guessSettings, kindOf, type BodySample, type Shot, type ShotKind } from './shots';
 import { savedTooFar } from './library';
 
@@ -244,3 +245,52 @@ test('issues from Maximus come first, unknown names are ignored', () => {
   assert.equal(list[0].group, 'forehand');
   assert.equal(sortByFocus(list, ['fhVolley'])[0].group, 'fhVolley');
 });
+
+test('guessSettings detects left-handed pro swings at normal speed and slow motion', () => {
+  const leftSwing = (from: [number, number], to: [number, number], rate = 15): BodySample[] =>
+    swing([-0.4, 0], [-0.4, 0], rate).map((s) => {
+      const t = s.time;
+      const k = 1 / (1 + Math.exp(-(t - 2) * 18));
+      const hipX = 0.5 + (t < 1.5 ? t * 0.05 : 0.075);
+      const lm = s.landmarks!.map((p) => ({ ...p }));
+      lm[16] = { x: hipX - 0.04, y: 0.5, z: 0, visibility: 1 };
+      lm[15] = {
+        x: hipX + (from[0] + (to[0] - from[0]) * k) * 0.1,
+        y: 0.5 - (from[1] + (to[1] - from[1]) * k) * 0.1,
+        z: 0,
+        visibility: 1,
+      };
+      return { ...s, landmarks: lm, world: lm };
+    });
+
+  const normalLeft = guessSettings(leftSwing([1.2, 1.4], [-0.4, 2.2]));
+  assert.equal(normalLeft.hand, 'left');
+  assert.equal(normalLeft.slow, 1);
+
+  const slowLeft = guessSettings(leftSwing([0.8, 0.6], [-0.6, 0.4], 60).map((s) => ({ ...s, time: s.time * 4 })));
+  assert.equal(slowLeft.hand, 'left');
+  assert.ok(slowLeft.slow > 1);
+
+  const normalRight = guessSettings(swing([-1.2, 1.4], [0.4, 2.2]));
+  assert.equal(normalRight.hand, 'right');
+  assert.equal(normalRight.slow, 1);
+});
+
+test('pickMyPlayers auto-picks a lone player without dark socks and asks when multiple are unclear', () => {
+  const player = (shirt: Rgb, socks: number): Player => ({
+    look: { shirt, shin: [[120, 100, 90], [120, 100, 90], [120, 100, 90]], socks },
+    socks,
+    seen: 4,
+    height: 0.4,
+    thumb: '',
+    at: { time: 1, box: { x: 0.4, y: 0.3, width: 0.2, height: 0.4, score: 0.9 } },
+  });
+
+  const solo = player([200, 200, 200], 0);
+  assert.deepEqual(pickMyPlayers([[solo]]), [solo]);
+
+  const unclearA = player([200, 200, 200], 0);
+  const unclearB = player([40, 90, 200], 0.05);
+  assert.deepEqual(pickMyPlayers([[unclearA, unclearB]]), [null]);
+});
+

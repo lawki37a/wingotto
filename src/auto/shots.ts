@@ -164,11 +164,14 @@ export const SLOW_MOTION = 3;
 
 /**
  * In a real-time pro shot the hand covers well over a torso length in 0.4 s; in slow motion it cannot.
- * The hand is not guessed: the free arm moves as much as the racket arm, so most players' hand is used.
+ * Also detects a clearly dominant left hand so left-handed pro clips compare accurately.
  */
 export function guessSettings(samples: BodySample[]): ProSettings {
-  const hand: Handedness = 'right';
-  const top = Math.max(0, ...reaches(handPath(fillGaps(samples), hand)));
+  const filled = fillGaps(samples);
+  const rightTop = Math.max(0, ...reaches(handPath(filled, 'right')));
+  const leftTop = Math.max(0, ...reaches(handPath(filled, 'left')));
+  const hand: Handedness = leftTop > rightTop * 1.4 && leftTop > 0.45 ? 'left' : 'right';
+  const top = Math.max(rightTop, leftTop);
   return { hand, slow: top < 1.2 ? SLOW_MOTION : 1 };
 }
 

@@ -31,13 +31,21 @@ export async function loadModels() {
   await Promise.all([loadBodyReader(), loadPersonFinder()]);
 }
 
-/** One copy of the current picture. Reading many crops straight from the video is slow on phones. */
+/** One copy of the current picture. Caps large 4K phone frames at 1280px to save mobile RAM. */
+const MAX_FRAME_DIM = 1280;
+
 export function grabFrame(video: HTMLVideoElement, canvas: HTMLCanvasElement): HTMLCanvasElement {
-  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const longest = Math.max(vw, vh);
+  const scale = longest > MAX_FRAME_DIM ? MAX_FRAME_DIM / longest : 1;
+  const cw = Math.max(1, Math.round(vw * scale));
+  const ch = Math.max(1, Math.round(vh * scale));
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
   }
-  canvas.getContext('2d', { willReadFrequently: true })?.drawImage(video, 0, 0);
+  canvas.getContext('2d', { willReadFrequently: true })?.drawImage(video, 0, 0, cw, ch);
   return canvas;
 }
 
@@ -77,7 +85,7 @@ export async function findPlayers(
     await seekDecoded(video, time, signal);
     grabFrame(video, frame);
     for (const box of await findPeople(frame)) {
-      if (box.height * video.videoHeight < 60 || box.score < 0.4) continue;
+      if (box.height * frame.height < 48 || box.score < 0.4) continue;
       const body = await readBody(frame, box, 3);
       const look = body && readLook(frame, body.landmarks);
       if (look) seen.push({ look, time, box, thumb: thumbnail(frame, box) });
@@ -136,6 +144,12 @@ export function pickBySocks(clips: Player[][]): (Player | null)[] {
     (players) =>
       players.filter((p) => same(best.p, p)).sort((a, b) => b.seen - a.seen || b.socks - a.socks)[0] ?? null
   );
+}
+
+/** Auto-picks the sole player in solo clips, and otherwise uses sock matching across clips. */
+export function pickMyPlayers(clips: Player[][]): (Player | null)[] {
+  const bySocks = pickBySocks(clips);
+  return clips.map((players, i) => bySocks[i] ?? (players.length === 1 ? players[0] : null));
 }
 
 /** Pro clips are normally filmed around the player who shows the shot. */
@@ -214,7 +228,7 @@ export async function followPlayer(
       const found: ScoredBox[] = await findPeople(frame, near, !near);
       const people: ScoredBox[] = found.filter(
         (p) =>
-          p.height * video.videoHeight >= 50 &&
+          p.height * frame.height >= 40 &&
           p.height < player.height * 3 &&
           (!last || !near || p.height < last.height * 1.8)
       );

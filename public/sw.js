@@ -1,4 +1,4 @@
-const APP_CACHE = 'wingotto-shell-v6';
+const APP_CACHE = 'wingotto-shell-v7';
 const ML_CACHE = 'wingotto-ml-v4';
 const VALID_CACHES = [APP_CACHE, ML_CACHE];
 
@@ -102,14 +102,17 @@ async function warmMediaPipeCache() {
       WASM_RELATIVE_PATHS.map((p) => cacheAssetIfMissing(mlCache, resolveInScope(p)))
     );
 
-    // Cache PoseLandmarker .task model (CORS first so MediaPipe fetch/XHR can read bytes)
-    const corsOk = await cacheAssetIfMissing(mlCache, POSE_MODEL_URL, {
-      mode: 'cors',
-      credentials: 'omit',
-    });
-    if (!corsOk) {
-      await cacheAssetIfMissing(mlCache, POSE_MODEL_URL);
-    }
+    // Cache PoseLandmarker .task and Person ObjectDetector .tflite models (CORS first so MediaPipe fetch/XHR can read bytes)
+    const warmModel = async (modelUrl) => {
+      const corsOk = await cacheAssetIfMissing(mlCache, modelUrl, {
+        mode: 'cors',
+        credentials: 'omit',
+      });
+      if (!corsOk) {
+        await cacheAssetIfMissing(mlCache, modelUrl);
+      }
+    };
+    await Promise.allSettled([warmModel(POSE_MODEL_URL), warmModel(PERSON_MODEL_URL)]);
 
     const status = await checkOfflineAssetsStatus();
     await broadcastStatus(status);

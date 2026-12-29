@@ -11,13 +11,15 @@ export interface ProClip {
   settings: ProSettings;
   shots: Shot[];
   savedAt: string;
+  /** User explicitly chose to keep using a clip where the pro appears smaller than CLOSE */
+  allowFar?: boolean;
 }
 
 /**
  * A pro has to fill this share of the picture height. In a whole-match TV picture the players take up
- * to a fifth, and the measured angles are guesses; in clips that show a shot they take 0.4 and more.
+ * to a fifth, and the measured angles are guesses; in clips that show a shot they take 0.24 and more.
  */
-const CLOSE = 0.28;
+const CLOSE = 0.24;
 
 export const tooFarToMeasure = (height: number) => height < CLOSE;
 

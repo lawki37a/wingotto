@@ -279,14 +279,14 @@ export function describe(m: Measure, v: number): string {
     case 'elbow':
       return `arm ${Math.round(v)}°`;
     case 'stance':
-      return `feet ${v.toFixed(1)}× shoulder width`;
+      return `feet ${v.toFixed(1)}× shoulders`;
     case 'height':
-      return v >= 0 ? `hand ${v.toFixed(1)} torso above shoulders` : `hand ${(-v).toFixed(1)} torso below shoulders`;
+      return v >= 0 ? `hand ${v.toFixed(1)} torsos above shoulders` : `hand ${(-v).toFixed(1)} torsos below shoulders`;
     case 'front':
       return `hand ${Math.round(v)} cm in front`;
     case 'ready':
-      return `hand at your ${v < 0.25 ? 'hips' : v < 0.45 ? 'belly' : 'chest'} after the shot`;
+      return `hand at ${v < 0.25 ? 'hips' : v < 0.45 ? 'belly' : 'chest'} after hit`;
     case 'swing':
-      return `swing ${v.toFixed(1)}× torso length`;
+      return `swing ${v.toFixed(1)}× torso`;
   }
 }

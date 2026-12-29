@@ -115,4 +115,6 @@ input[type="range"].video-scrubber.scrubber-pro::-moz-range-thumb {
 .review-card h2 {font-size:1.12rem; font-weight:700; line-height:1.25}
 .review-card fieldset {min-width:0}
 .review-card legend {font-size:.875rem; font-weight:600; padding-bottom:.4rem}
-.review-card button:focus-visible, .tool:focus-visible {outline:2px solid #38bdf8;outline-offset:3px}
+.review-card button:focus-visible, .tool:focus-visible, summary:focus-visible {outline:2px solid #38bdf8;outline-offset:3px}
+.safe-top {padding-top: env(safe-area-inset-top);}
+.safe-bottom {padding-bottom: max(1.5rem, env(safe-area-inset-bottom));}

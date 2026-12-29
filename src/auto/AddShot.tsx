@@ -1,15 +1,30 @@
 import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Group } from './advice';
-import type { Clip } from './analyse';
 import { GroupSelect } from './ShotBrowser';
 
+export interface AddShotClip {
+  id: string;
+  name: string;
+  url: string;
+}
+
 /** Point at a shot Wingotto missed: find the moment of the hit and say what it was. */
-export function AddShot({ clips, onAdd }: { clips: Clip[]; onAdd: (clip: Clip, time: number, group: Group) => boolean }) {
+export function AddShot({
+  clips,
+  onAdd,
+  defaultGroup = 'fhVolley',
+  successText = 'Added. You see it above.',
+}: {
+  clips: AddShotClip[];
+  onAdd: (clip: AddShotClip, time: number, group: Group) => boolean;
+  defaultGroup?: Group;
+  successText?: string;
+}) {
   const [id, setId] = useState('');
   const [time, setTime] = useState(0);
   const [length, setLength] = useState(0);
-  const [group, setGroup] = useState<Group>('fhVolley');
+  const [group, setGroup] = useState<Group>(defaultGroup);
   const [note, setNote] = useState('');
   const video = useRef<HTMLVideoElement>(null);
   const clip = clips.find((c) => c.id === id) ?? clips[0];
@@ -40,7 +55,7 @@ export function AddShot({ clips, onAdd }: { clips: Clip[]; onAdd: (clip: Clip, t
           ))}
         </select>
       )}
-      <p className="text-sm text-[#CBD5E1]">Slide to the moment you hit the ball.</p>
+      <p className="text-sm text-[#CBD5E1]">Slide to the moment of ball contact.</p>
       <video
         key={clip.id}
         ref={video}
@@ -48,42 +63,44 @@ export function AddShot({ clips, onAdd }: { clips: Clip[]; onAdd: (clip: Clip, t
         muted
         playsInline
         preload="auto"
-        className="w-full max-h-[60dvh] rounded-xl bg-[#0E1420]"
+        className="w-full max-h-[55dvh] rounded-xl bg-[#0E1420]"
         onLoadedMetadata={(e) => setLength(e.currentTarget.duration)}
       />
       <div className="flex items-center gap-2">
-        <button type="button" className="tool min-w-[48px] justify-center" aria-label="A bit earlier" onClick={() => go(time - 1 / 15)}>
-          <ChevronLeft className="w-6 h-6" aria-hidden="true" />
+        <button type="button" className="tool min-w-[44px] justify-center" aria-label="A bit earlier" onClick={() => go(time - 1 / 15)}>
+          <ChevronLeft className="w-5 h-5" aria-hidden="true" />
         </button>
         <input
           type="range"
           aria-label="Moment of the hit"
           className="flex-1 min-w-0 h-11 accent-[#C6F135]"
           min={0}
-          max={length}
+          max={length || 1}
           step={0.01}
           value={time}
           onChange={(e) => go(Number(e.target.value))}
         />
-        <button type="button" className="tool min-w-[48px] justify-center" aria-label="A bit later" onClick={() => go(time + 1 / 15)}>
-          <ChevronRight className="w-6 h-6" aria-hidden="true" />
+        <button type="button" className="tool min-w-[44px] justify-center" aria-label="A bit later" onClick={() => go(time + 1 / 15)}>
+          <ChevronRight className="w-5 h-5" aria-hidden="true" />
         </button>
       </div>
       <div className="flex gap-2">
         <GroupSelect value={group} onChange={setGroup} />
         <button
           type="button"
-          className="tool"
+          className="tool primary shrink-0 px-4"
           onClick={() =>
-            setNote(onAdd(clip, time, group) ? 'Added. You see it above.' : 'I could not see you well at this moment. Try a bit earlier or later.')
+            setNote(onAdd(clip, time, group) ? successText : 'Could not see the player clearly here. Try a bit earlier or later.')
           }
         >
           Add this shot
         </button>
       </div>
-      <p role="status" className="text-sm text-[#CBD5E1]">
-        {note}
-      </p>
+      {note && (
+        <p role="status" className="text-sm text-[#CBD5E1]">
+          {note}
+        </p>
+      )}
     </div>
   );
 }
