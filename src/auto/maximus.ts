@@ -43,7 +43,12 @@ export function focusFromLink(): MaximusKey[] {
 
 /** Shots that are an issue in Maximus come first; the rest keeps its order. */
 export function sortByFocus(results: Advice[], wanted: MaximusKey[]): Advice[] {
-  const mine = (a: Advice) => (a.fix.length && (wanted as Group[]).includes(a.group) ? 0 : 1);
+  // An overhead without a clear name can be the bandeja, víbora or smash I work on.
+  const high = wanted.some((k) => k === 'bandeja' || k === 'vibora' || k === 'smash');
+  const mine = (a: Advice) => {
+    if (!a.fix.length) return 2;
+    return (wanted as Group[]).includes(a.group) ? 0 : high && a.group === 'overhead' ? 1 : 2;
+  };
   return [...results].sort((a, b) => mine(a) - mine(b));
 }
 

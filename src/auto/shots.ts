@@ -255,8 +255,11 @@ export function findShots(read: BodySample[], hand: Handedness): Shot[] {
   return shots;
 }
 
-/** A shot I missed in the list: measured at the moment the person points at, or null when the body is not readable there. */
-export function shotAt(read: BodySample[], time: number, hand: Handedness, name: Pick<Shot, 'kind'> & Partial<Pick<Shot, 'side'>>): Shot | null {
+/**
+ * A shot I missed in the list: measured at the moment the person points at, or null when the body is
+ * not readable there. Without a name, the body decides which shot it was.
+ */
+export function shotAt(read: BodySample[], time: number, hand: Handedness, name?: Pick<Shot, 'kind'> & Partial<Pick<Shot, 'side'>>): Shot | null {
   const samples = fillGaps(read);
   const path = handPath(samples, hand);
   const readable = samples.filter((s) => s.landmarks && Math.abs(s.time - time) <= 0.2);
@@ -267,15 +270,19 @@ export function shotAt(read: BodySample[], time: number, hand: Handedness, name:
   const swing = before.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - before[i].x, p.y - before[i].y), 0);
   const after = path.filter((p) => p.time > t + 0.6 && p.time < t + 1.3).map((p) => p.y);
   const net = towardsNet(samples);
-  const side = name.side ?? (isOverhead(name.kind) ? 'forehand' : sideOf(samples, t, hand));
+  const base = measure(samples, at, t, hand, swing);
+  const kind =
+    name?.kind ??
+    kindOf(base, { lift: rise(path, t), fresh: false, freeArm: freeArm(samples, t, hand), top: topHand(samples, t, hand) }, null);
+  const side = name?.side ?? (isOverhead(kind) ? 'forehand' : sideOf(samples, t, hand));
   return {
     time: t,
-    kind: name.kind,
+    kind,
     side,
     reach: Math.max(0, ...reaches(path).filter((_, i) => Math.abs(path[i].time - t) < 0.3)),
     added: true,
     measures: {
-      ...measure(samples, at, t, hand, swing),
+      ...base,
       ...(net ? footwork(samples, t, hand, side, net) : { turn: null, step: null }),
       ready: after.length >= 5 ? median(after) : null,
     },

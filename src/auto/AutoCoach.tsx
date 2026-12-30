@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Trash2, Trophy, Video } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Scissors, Trash2, Trophy, Video } from 'lucide-react';
 import type { Handedness } from '../types/padel';
 import { AddShot, type AddShotClip } from './AddShot';
 import { advise, asGroup, cueFor, groupInfo, groupOf, GROUPS, type Group as ShotGroup } from './advice';
-import { follow as followClip, lookForPlayers, newClip, type Clip } from './analyse';
-import { loadModels, pickMostVisible, pickMyPlayers } from './clipReader';
+import { findMe, follow as followClip, lookForPlayers, newClip, packClip, type Clip } from './analyse';
+import { loadModels, pickMostVisible, pickMyPlayers, pickSame } from './clipReader';
 import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, savedTooFar, tooFarToMeasure, type ProClip } from './library';
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
+import { focusFirst, LIST, matchFiles, packShots, parsePack } from './pack';
 import { GroupSelect, ShotBrowser, type MyShot, type ProShot } from './ShotBrowser';
 import { findProShots, findShots, guessSettings, shotAt, SLOW_MOTION, type ProSettings, type Shot } from './shots';
 
@@ -27,6 +28,8 @@ interface QueueJob {
   clips: Clip[];
   chosen?: number;
   forceFar?: boolean;
+  /** From Padel Shot Cutter: every clip says where I am */
+  pack?: boolean;
 }
 
 export function AutoCoach({ onManual }: { onManual: () => void }) {
@@ -37,6 +40,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   const [busy, setBusy] = useState(false);
   const [queuedCount, setQueuedCount] = useState(0);
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
 
   const queueRef = useRef<QueueJob[]>([]);
   const drainingRef = useRef(false);
@@ -115,7 +119,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
 
   /** Follow one player in a clip and store the detected shots. */
   const followOne = useCallback(
-    async (group: Group, clip: Clip, chosen: number, withHand: Handedness, signal: AbortSignal, forceFar = false) => {
+    async (group: Group, clip: Clip, chosen: number, withHand: Handedness, signal: AbortSignal, forceFar = false, trusted = false) => {
       if (group === 'pro' && !forceFar && tooFarToMeasure(clip.players[chosen].height)) {
         change(group, clip.id, { chosen, state: 'far', progress: 0, shots: [] });
         return;
@@ -129,11 +133,12 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
           clip.players[chosen],
           signal,
           (progress) => change(group, clip.id, { progress }),
-          () => stopRef.current
+          () => stopRef.current,
+          trusted
         );
         if (!samples.some((s) => s.landmarks)) throw new Error('Player lost');
         const settings = known.current.get(clip.id) ?? guessSettings(samples);
-        const shots = group === 'me' ? findShots(samples, withHand) : findProShots(samples, settings);
+        const shots = group === 'me' ? shotsOf(clip, samples, withHand) : findProShots(samples, settings);
         change(group, clip.id, { samples, shots, state: 'done', progress: 1 });
         if (group === 'pro') {
           const saved: ProClip = {
@@ -163,6 +168,50 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     [change]
   );
 
+  /** The clips of a pack, one after the other, so the first results are there while the rest is read. */
+  const readPack = useCallback(
+    async (clips: Clip[]) => {
+      // Every clip its own controller: Skip leaves out one clip, not the whole pack.
+      const next = (clip: Clip) => {
+        activeClipRef.current = { group: 'me', id: clip.id };
+        change('me', clip.id, { state: 'looking', progress: 0 });
+        return (activeJobRef.current = new AbortController()).signal;
+      };
+      const later: Clip[] = [];
+      for (const clip of clips) {
+        if (unmountedRef.current) return;
+        const signal = next(clip);
+        const me = await findMe(clip, signal).catch(() => null);
+        if (signal.aborted) change('me', clip.id, { state: 'failed' });
+        else if (me) {
+          clip.players = [me];
+          change('me', clip.id, { players: clip.players });
+          await followOne('me', clip, 0, handRef.current, signal, false, true);
+        } else {
+          later.push(clip);
+          change('me', clip.id, { state: 'waiting' });
+        }
+      }
+      // Where the place did not help, my clothes in the other clips do.
+      const looks = clips.flatMap((c) => c.players.map((p) => p.look));
+      for (const clip of later) {
+        if (unmountedRef.current) return;
+        const signal = next(clip);
+        try {
+          clip.players = await lookForPlayers(clip, signal, (progress) => change('me', clip.id, { progress }));
+        } catch {
+          change('me', clip.id, { state: 'failed', progress: 0 });
+          continue;
+        }
+        change('me', clip.id, { players: clip.players, progress: 0 });
+        const pick = pickSame(looks, clip.players);
+        if (pick) await followOne('me', clip, clip.players.indexOf(pick), handRef.current, signal);
+        else change('me', clip.id, { state: 'nobody' });
+      }
+    },
+    [change, followOne]
+  );
+
   const drainQueue = useCallback(async () => {
     if (drainingRef.current) return;
     drainingRef.current = true;
@@ -190,6 +239,11 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
       try {
         if (job.chosen !== undefined) {
           await followOne(job.group, job.clips[0], job.chosen, handRef.current, controller.signal, job.forceFar);
+          continue;
+        }
+
+        if (job.pack) {
+          await readPack(job.clips);
           continue;
         }
 
@@ -254,7 +308,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
       setBusy(false);
       syncQueuedCount();
     }
-  }, [change, followOne, syncQueuedCount]);
+  }, [change, followOne, readPack, syncQueuedCount]);
 
   const enqueue = useCallback(
     (group: Group, clips: Clip[]) => {
@@ -262,6 +316,57 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
       if (group === 'me') setMine((all) => [...all, ...clips]);
       else setIncoming((all) => [...all.filter((c) => !clips.some((n) => n.id === c.id)), ...clips]);
       queueRef.current.push({ group, clips });
+      syncQueuedCount();
+      void drainQueue();
+    },
+    [drainQueue, syncQueuedCount]
+  );
+
+  /** The files of a Shot Cutter pack, in any order. A new pack takes the place of the last one. */
+  const addPack = useCallback(
+    async (files: File[]) => {
+      setError('');
+      setNote('');
+      if (!files.length) return;
+      const lists = files.filter((f) => /\.json|\.txt$/i.test(f.name) || f.type === 'application/json');
+      const packs = (await Promise.all(lists.map((f) => f.text().then(parsePack, () => null)))).filter((p) => p !== null);
+      if (!packs.length) {
+        setError(`Please select ${LIST} together with the clips. It is in the same folder and tells Wingotto where you are.`);
+        return;
+      }
+      // With an old list among them, the one that fits most clips counts.
+      const [best] = packs.map((pack) => ({ pack, clips: matchFiles(pack, files) })).sort((a, b) => b.clips.length - a.clips.length);
+      const { pack, clips } = best;
+      if (!clips.length) {
+        setError(`The clips are missing. Select them together with ${LIST}: hold one, then tap “Select all”.`);
+        return;
+      }
+      const before = mineRef.current.filter((c) => c.pack);
+      const same = before.filter((c) => c.pack!.pack === pack.id && c.state === 'done');
+      const old = before.filter((c) => !same.includes(c));
+      if (before.some((c) => c.state === 'looking' || c.state === 'following' || c.state === 'waiting')) {
+        setError('Wingotto is still reading a pack. Wait until it is done, or tap Skip.');
+        return;
+      }
+      const fresh = focusFirst(clips.filter(({ shot }) => !same.some((c) => c.pack!.file === shot.file)), focusFromLink());
+      for (const c of old) {
+        stored.current.delete(c.id);
+        URL.revokeObjectURL(c.url);
+        removeMine(c.id).catch(() => undefined);
+      }
+      const added = fresh.map(({ shot, file }) => packClip(file, shot));
+      setMine((all) => [...added, ...all.filter((c) => !old.some((o) => o.id === c.id))]);
+      const missing = pack.shots.length - clips.length;
+      setNote(
+        [
+          added.length ? `${added.length === 1 ? '1 clip' : `${added.length} clips`} from Shot Cutter.` : 'You already have these clips.',
+          missing > 0 ? `${missing} of ${pack.shots.length} clips of this pack ${missing === 1 ? 'was' : 'were'} not selected.` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
+      if (!added.length) return;
+      queueRef.current.push({ group: 'me', clips: added, pack: true });
       syncQueuedCount();
       void drainQueue();
     },
@@ -295,7 +400,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
         if (!c.samples.length) return c;
         // Shots I added myself stay, measured with the other hand.
         const own = c.shots.flatMap((s) => (s.added ? (shotAt(c.samples, s.time, h, s) ?? []) : []));
-        return { ...c, shots: mergeShots(findShots(c.samples, h), own) };
+        return { ...c, shots: mergeShots(shotsOf(c, c.samples, h), own) };
       })
     );
   };
@@ -404,6 +509,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
   // A kind can disappear when its last shot gets another name.
   const shownGroup = picked !== 'all' && results.some((r) => r.group === picked) ? picked : 'all';
   const first = results.find((r) => r.fix.length);
+  const inLine = Math.max(queuedCount, [...mine, ...incoming].filter((c) => c.state === 'waiting').length);
   const working = busy ? [...mine, ...incoming].find((c) => c.state === 'looking' || c.state === 'following') : null;
 
   const hasAnyClips = mine.length > 0 || pros.length > 0 || incoming.length > 0;
@@ -488,6 +594,13 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
             />
           </div>
 
+          <PackPicker onFiles={(f) => void addPack(f)} />
+          {note && (
+            <p role="status" className="text-xs text-[#CBD5E1] text-center">
+              {note}
+            </p>
+          )}
+
           {!hasAnyClips && (
             <p className="text-xs text-[#94A3B8] text-center">
               Best: one short rally filmed from behind the court, landscape.
@@ -514,9 +627,9 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
                       : `Reading shots in ${working.name}`}
                 </span>
               </p>
-              {queuedCount > 0 && (
+              {inLine > 0 && (
                 <span className="shrink-0 rounded-full bg-[#1F2937] px-2 py-0.5 text-[11px] font-semibold text-[#CBD5E1] tabular-nums">
-                  +{queuedCount} queued
+                  +{inLine} queued
                 </span>
               )}
             </div>
@@ -849,6 +962,10 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
 const mergeShots = (found: Shot[], own: Shot[]) =>
   [...found.filter((s) => !own.some((o) => Math.abs(o.time - s.time) < 0.4)), ...own].sort((a, b) => a.time - b.time);
 
+/** A clip of a pack has one shot that is mine; in any other video Wingotto looks for all of them. */
+const shotsOf = (clip: Clip, samples: Clip['samples'], hand: Handedness) =>
+  clip.pack ? packShots(samples, hand, clip.pack) : findShots(samples, hand);
+
 /** Rough time to go, from how long this step took so far. */
 function TimeLeft({ progress }: { progress: number }) {
   const [start] = useState(() => performance.now());
@@ -925,6 +1042,37 @@ function SlotPicker({
         multiple
         hidden
         aria-label={`Upload ${label}`}
+        onChange={(e) => {
+          onFiles(Array.from(e.target.files ?? []));
+          e.target.value = '';
+        }}
+      />
+    </>
+  );
+}
+
+function PackPicker({ onFiles }: { onFiles: (files: File[]) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => input.current?.click()}
+        className="w-full min-h-[56px] rounded-2xl border border-[#233046] bg-[#121824] px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#38BDF8] focus-visible:outline-offset-2"
+      >
+        <Scissors className="w-5 h-5 shrink-0 text-[#C6F135]" aria-hidden="true" />
+        <span className="min-w-0">
+          <span className="block text-sm font-bold text-[#F8FAFC] leading-tight">Add from Shot Cutter</span>
+          <span className="block text-xs text-[#CBD5E1] mt-0.5">Select all files in the pack, also {LIST}</span>
+        </span>
+      </button>
+      {/* No filter: Drive and some phones hide the list when only videos are asked for. */}
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        aria-label="Add from Shot Cutter"
         onChange={(e) => {
           onFiles(Array.from(e.target.files ?? []));
           e.target.value = '';

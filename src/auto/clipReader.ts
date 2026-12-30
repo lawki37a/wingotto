@@ -71,6 +71,24 @@ function thumbnail(frame: HTMLCanvasElement, b: ScoredBox): string {
   return c.toDataURL('image/jpeg', 0.85);
 }
 
+/** The player at a known place, from the first of these moments at which the body can be read. */
+export async function playerAt(
+  video: HTMLVideoElement,
+  places: { time: number; box: RoiBox }[],
+  signal: AbortSignal
+): Promise<Player | null> {
+  const frame = document.createElement('canvas');
+  for (const { time, box: place } of places) {
+    await seekDecoded(video, time, signal);
+    grabFrame(video, frame);
+    const box = { ...place, score: 1 };
+    const body = await readBody(frame, box, 3);
+    const look = body && readLook(frame, body.landmarks);
+    if (look) return { look, socks: look.socks ?? 0, seen: 1, height: box.height, thumb: thumbnail(frame, box), at: { time, box } };
+  }
+  return null;
+}
+
 export async function findPlayers(
   video: HTMLVideoElement,
   signal: AbortSignal,
@@ -152,6 +170,14 @@ export function pickMyPlayers(clips: Player[][]): (Player | null)[] {
   return clips.map((players, i) => bySocks[i] ?? (players.length === 1 ? players[0] : null));
 }
 
+/** The player who wears what I wear in other clips of the same match; null when nobody is clearly the one. */
+export function pickSame(mine: Look[], players: Player[]): Player | null {
+  if (!mine.length) return players.length === 1 ? players[0] : null;
+  const me = medianLook(mine);
+  const near = players.map((p) => ({ p, d: lookDistance(me, p.look) })).sort((a, b) => a.d - b.d);
+  return near[0] && near[0].d < SAME_PLAYER && (near[1]?.d ?? 1) - near[0].d > 0.04 ? near[0].p : null;
+}
+
 /** Pro clips are normally filmed around the player who shows the shot. */
 export function pickMostVisible(players: Player[]): Player | null {
   return [...players].sort((a, b) => b.height * b.seen - a.height * a.seen)[0] ?? null;
@@ -207,7 +233,9 @@ export async function followPlayer(
   player: Player,
   signal: AbortSignal,
   onProgress: (share: number, time: number) => void,
-  stopped: () => boolean = () => false
+  stopped: () => boolean = () => false,
+  /** Only this part of the clip, and where the player is known to be */
+  part?: { from: number; to: number; placeAt?: (time: number) => RoiBox | null }
 ): Promise<BodySample[]> {
   const samples: BodySample[] = [];
   const frame = document.createElement('canvas');
@@ -217,14 +245,28 @@ export async function followPlayer(
   let nextSearch = 0;
   const torsos: number[] = [];
   let where: Body['landmarks'] | null = null;
-  const steps = Math.floor(video.duration * SAMPLES_PER_SEC);
+  const from = part?.from ?? 0;
+  const steps = Math.floor((Math.min(video.duration, part?.to ?? Infinity) - from) * SAMPLES_PER_SEC);
   for (let i = 0; i <= steps && !stopped(); i++) {
-    const t = Math.min(video.duration - 0.01, i / SAMPLES_PER_SEC);
+    const t = Math.min(video.duration - 0.01, from + i / SAMPLES_PER_SEC);
     await seekDecoded(video, t, signal);
     grabFrame(video, frame);
     let body: Body | null = null;
+    const place = part?.placeAt?.(t);
+    if (place) {
+      const there = { ...place, score: 1 };
+      const found = (await findPeople(frame, around(place, aspect), false)).filter((p) => overlap(place, p) > 0.5);
+      // The person seen best at that place, or just the place itself.
+      found.sort((a, b) => overlap(place, b) * b.score - overlap(place, a) * a.score);
+      const whole = found.find((p) => Math.abs(p.height / place.height - 1) < 0.35);
+      body = (whole && (await readBody(frame, whole))) ?? (await readBody(frame, there));
+      if (body) {
+        last = whole ?? there;
+        lastSeen = t;
+      }
+    }
     const near: RoiBox | undefined = last && t - lastSeen < 1.5 ? around(last, aspect) : undefined;
-    if (near || t >= nextSearch) {
+    if (!place && (near || t >= nextSearch)) {
       const found: ScoredBox[] = await findPeople(frame, near, !near);
       const people: ScoredBox[] = found.filter(
         (p) =>
@@ -267,7 +309,7 @@ export async function followPlayer(
     // usual size in the last second is used.
     if (where && t - lastSeen < 0.5) balls = seeBall(frame, where, Math.max(12, middle(torsos.slice(-SAMPLES_PER_SEC))));
     samples.push({ time: t, landmarks: body?.landmarks ?? null, world: body?.worldLandmarks ?? null, aspect, balls });
-    if (i % 5 === 0) onProgress(i / steps, t);
+    if (i % 5 === 0) onProgress(i / Math.max(1, steps), t);
   }
   return samples;
 }
