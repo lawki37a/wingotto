@@ -5,7 +5,7 @@ import { around, focusFirst, isWanted, matchFiles, packName, packShots, parsePac
 import type { BodySample } from './shots';
 
 /** As app/pack.py in padel-shot-cutter writes it. */
-const list = (shots: object[], more = {}) =>
+const list = (shots: (object | null)[], more = {}) =>
   JSON.stringify({ format: 'padel-shot-pack', version: 1, video: 'Set 1', made: '2026-12-30', chosen: [3, 7], shots, ...more });
 const row = (file: string, type: string, more = {}) => ({ file, type, hit: 4, me: [0.4, 0.3, 0.1, 0.3], track: [[3.5, 0.38, 0.3, 0.1, 0.3]], sure: 0.9, at: '12:30', ...more });
 const shot = (type: string, more: Partial<PackShot> = {}): PackShot => ({ pack: 'p', file: 'a.mp4', type, hit: 2, me: null, track: [], at: '', ...more });
