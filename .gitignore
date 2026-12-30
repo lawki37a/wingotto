@@ -1,4 +1,12 @@
 node_modules/
+# Clips of players never belong in this public repository
+*.mp4
+*.mov
+*.webm
+*.mkv
+shots.json
+shot-cutter/
+videos/
 build/
 dist/
 coverage/
