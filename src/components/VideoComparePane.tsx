@@ -12,6 +12,7 @@ import { normalizeRoiBox } from '../utils/biomechanics';
 import { drawCourtFrame } from '../utils/demoClips';
 import { computeContainedRect, drawPoseOverlay } from '../utils/skeletonRenderer';
 import { formatTimestamp, parseTimestampInput } from '../utils/timeSync';
+import { mayBeVideo, videoAccept } from '../utils/videoFiles';
 
 interface VideoComparePaneProps {
   slot: PlayerSlot;
@@ -221,9 +222,8 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      onSelectFile(file);
-    }
+    if (file && mayBeVideo(file)) onSelectFile(file);
+    else if (file) window.alert('Das ist kein Video. Bitte eine Videodatei wählen.');
     e.target.value = '';
   };
 
@@ -331,7 +331,7 @@ export const VideoComparePane: React.FC<VideoComparePaneProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/*,.mp4,.mov,.m4v,.webm"
+            accept={videoAccept()}
             onChange={handleFileChange}
             className="hidden"
             aria-label={`Choose video file for ${slotLabel}`}

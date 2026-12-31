@@ -9,6 +9,7 @@ import { loadMine, loadPros, removeMine, removePro, saveMine, savePro, savedTooF
 import { focusFromLink, MAXIMUS_FOCUS, maximusLink, sortByFocus, type MaximusKey } from './maximus';
 import { focusFirst, LIST, matchFiles, packShots, parsePack } from './pack';
 import { GroupSelect, ShotBrowser, type MyShot, type ProShot } from './ShotBrowser';
+import { mayBeVideo, videoAccept } from '../utils/videoFiles';
 import { findProShots, findShots, guessSettings, shotAt, SLOW_MOTION, type ProSettings, type Shot } from './shots';
 
 const HAND_KEY = 'wingotto.myHandedness';
@@ -322,6 +323,14 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
     [drainQueue, syncQueuedCount]
   );
 
+  const addVideos = (group: Group, files: File[]) => {
+    if (!files.length) return;
+    const videos = files.filter(mayBeVideo);
+    setError(videos.length ? '' : 'That is not a video. Please pick a video file.');
+    setNote(videos.length && videos.length < files.length ? 'Some files were not videos and were left out.' : '');
+    enqueue(group, videos.map(newClip));
+  };
+
   /** The files of a Shot Cutter pack, in any order. A new pack takes the place of the last one. */
   const addPack = useCallback(
     async (files: File[]) => {
@@ -582,7 +591,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               compact={hasAnyClips}
               tone="mine"
               filled={myShots.length > 0}
-              onFiles={(f) => enqueue('me', f.map(newClip))}
+              onFiles={(f) => addVideos('me', f)}
             />
             <SlotPicker
               label="Pro clip"
@@ -590,7 +599,7 @@ export function AutoCoach({ onManual }: { onManual: () => void }) {
               compact={hasAnyClips}
               tone="pro"
               filled={proShots.length > 0}
-              onFiles={(f) => enqueue('pro', f.map(newClip))}
+              onFiles={(f) => addVideos('pro', f)}
             />
           </div>
 
@@ -1038,7 +1047,7 @@ function SlotPicker({
       <input
         ref={input}
         type="file"
-        accept="video/*"
+        accept={videoAccept()}
         multiple
         hidden
         aria-label={`Upload ${label}`}

@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { CheckCircle2, Hand, Loader2, Upload } from 'lucide-react';
 import type { Handedness } from '../types/padel';
 import { STROKES, type StrokeId } from '../utils/coach';
+import { mayBeVideo, videoAccept } from '../utils/videoFiles';
 
 interface ClipStrokePickerProps {
   stroke: StrokeId;
@@ -59,11 +60,12 @@ function FilePick({
       <input
         ref={inputRef}
         type="file"
-        accept="video/*"
+        accept={videoAccept()}
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) onSelect(f);
+          if (f && mayBeVideo(f)) onSelect(f);
+          else if (f) window.alert('Das ist kein Video. Bitte eine Videodatei wählen.');
           e.target.value = '';
         }}
       />
